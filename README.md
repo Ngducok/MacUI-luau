@@ -21,6 +21,14 @@ Video showcase: https://github.com/user-attachments/assets/2439410c-05e0-4fcb-af
 - **Saved settings:** every bound control is a flag you can read, set, watch, export and import. A persistence adapter you supply (file, remote or anything else) saves them.
 - **Mobile:** touch input, a sidebar drawer on narrow screens and a floating launcher button.
 
+## What's new in 2.0
+
+- Frosted-glass surfaces that you can change while the window is open: `Window:SetGlass`, `Window:SetBlurSize` and `Window:SetAccent` (or `MacUI:SetAccent` for every window).
+- New controls: `Card:AddStepper`, `Card:AddSegmented`, `Card:AddButtonRow` and the `Card:AddAutoPlay` queue editor.
+- Text on the accent colour stays readable: navy on the dark theme's pastel blue, and with a custom accent, navy or white, whichever has more contrast.
+
+**Upgrading from 1.x:** no methods or options were removed, so existing scripts keep working. The defaults are a little glassier (`BackgroundTransparency` 0.1 → 0.2, `BlurSize` 14 → 20); pass the old values to `CreateWindow` to keep them, or `Acrylic = false` for opaque surfaces.
+
 ## Quick start
 
 Run this in an executor while you are in a Roblox experience:
@@ -62,7 +70,7 @@ To see every component at once, run the full demo:
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Ngducok/MacUI-luau/main/examples/executor.luau"))()
 ```
 
-The `main` URL always loads the latest version. To pin one, replace `main` with a commit SHA.
+The `main` URL always loads the latest version. To pin one, replace `main` with a release tag such as `v2.0.0`, or with a commit SHA.
 
 ## Roblox Studio
 

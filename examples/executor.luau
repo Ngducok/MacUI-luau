@@ -12154,7 +12154,7 @@ local AnimatedImage = require(script.Components.AnimatedImage)
 
 local MacUI = {
 	Name = "MacUI",
-	Version = "1.0.0",
+	Version = "2.0.0",
 	Theme = Theme,
 	Icons = Icons,
 	AnimatedImage = AnimatedImage,

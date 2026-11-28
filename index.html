@@ -462,7 +462,7 @@
       </aside>
       <main id="main">
         <div class="intro">
-          <span class="version">v1.0.0 · Luau / Roblox</span>
+          <span class="version">v2.0.0 · Luau / Roblox</span>
           <h1>MacUI</h1>
           <p class="lead">
             A compact Roblox UI library with macOS window controls,
@@ -472,6 +472,14 @@
           <p>
             One API for executors and normal LocalScripts. This page contains
             setup, component options, API reference and practical Luau examples.
+          </p>
+          <p>
+            <strong>New in 2.0:</strong> frosted-glass surfaces you can tune while
+            the window is open (<a href="#window-api">SetGlass, SetBlurSize,
+            SetAccent</a>), the Stepper, Segmented and ButtonRow controls, an
+            <a href="#auto-play">Auto Play</a> queue editor and readable text on
+            any accent colour. Nothing was removed, so 1.x scripts keep working;
+            the default glass (0.2) and blur (20) are a little stronger than before.
           </p>
           <div class="intro-links">
             <a href="#start">Create your first window</a
@@ -544,7 +552,8 @@ Card:AddButton({
           </p>
           <p>
             The <code>main</code> raw URL follows updates. To pin a version,
-            replace main with a full commit SHA.
+            replace main with a release tag such as <code>v2.0.0</code> or a
+            full commit SHA.
           </p>
           <h3>Roblox Studio</h3>
           <ol>
@@ -610,7 +619,7 @@ Page:AddSection({ Title = "Status" }):AddCard({ Title = "Welcome" })</code></pre
           <p>
             Omit options for defaults. <code>MacUI.Name</code> is
             <code>"MacUI"</code>; <code>MacUI.Version</code> is
-            <code>"1.0.0"</code>.
+            <code>"2.0.0"</code>.
           </p>
           <div class="table-wrap">
             <table>
