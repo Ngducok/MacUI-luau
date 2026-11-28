@@ -5,8 +5,10 @@ local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
 local Cleanup = require(Core.Cleanup)
+local Shadow = require(Core.Shadow)
 
 local HEADER, FOOTER, ROW, GAP, PAD = 52, 30, 42, 2, 6
+local RADIUS = 16
 local MOTION = 0.16
 
 local CommandPalette = {}
@@ -130,15 +132,20 @@ function CommandPalette:open(initial: string?)
 		BackgroundTransparency = 1,
 		Active = true,
 	})
+	-- Sits behind the surface in the same wrapper, so it tracks the palette as its height changes.
+	local shadow = cleanup:add(Shadow.new(position, {
+		Radius = RADIUS, Spread = 40, Layers = 7, OffsetY = 16, Strength = 1.15,
+	}))
 	local surface = Factory.new("Frame", {
 		Name = "CommandPalette",
 		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 0.03,
+		BackgroundTransparency = Theme.Glass.Overlay,
 		ClipsDescendants = true,
 		Active = true,
+		ZIndex = 2,
 		Parent = position,
 		Theme = { BackgroundColor3 = "Palette" },
-	}, { Factory.corner(15), Factory.stroke("PaletteBorder", 0.2) })
+	}, { Factory.corner(RADIUS), Factory.stroke("PaletteBorder") })
 	session.surface = surface
 
 	Icons.create({ Icon = "magnifying-glass", Color = "TextSecondary" }, 18, {
@@ -169,7 +176,7 @@ function CommandPalette:open(initial: string?)
 		BackgroundTransparency = 0,
 		Parent = surface,
 		Theme = { TextColor3 = "TextSecondary", BackgroundColor3 = "SurfaceHover" },
-	}, { Factory.corner(5) })
+	}, { Factory.corner("XS") })
 	Factory.new("Frame", {
 		Position = UDim2.fromOffset(0, HEADER),
 		Size = UDim2.new(1, 0, 0, 1),
@@ -257,7 +264,7 @@ function CommandPalette:open(initial: string?)
 				Size = UDim2.new(1, -PAD * 2, 0, ROW),
 				Parent = list,
 				Theme = { BackgroundColor3 = "PaletteSelected" },
-			}, { Factory.corner(8) })
+			}, { Factory.corner("MD") })
 			Icons.create(Icons.spec(entry.icon), 18, { Position = UDim2.fromOffset(12, 12), Parent = row })
 			Factory.text({
 				Name = "Title",
@@ -297,7 +304,7 @@ function CommandPalette:open(initial: string?)
 		end
 		if #session.results == 0 then
 			session.rows[1] = Factory.text({
-				Text = "No matching features",
+				Text = if query.Text == "" then "Nothing to search yet" else `No results for "{query.Text}"`,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				Position = UDim2.fromOffset(PAD, PAD),
 				Size = UDim2.new(1, -PAD * 2, 0, ROW),
@@ -321,8 +328,9 @@ function CommandPalette:open(initial: string?)
 			group = Factory.new("CanvasGroup", {
 				Size = UDim2.fromScale(1, 1),
 				BackgroundTransparency = 1,
+				ZIndex = 2,
 				Parent = position,
-			}, { Factory.corner(15) })
+			}, { Factory.corner(RADIUS) })
 			surface.Parent = group
 		end
 		return group
@@ -362,6 +370,7 @@ function CommandPalette:open(initial: string?)
 			end
 			local fade = fadeGroup()
 			Animations.tween(dim, { BackgroundTransparency = 1 }, MOTION)
+			shadow:setVisible(false, MOTION)
 			local tween = Animations.tween(fade, { GroupTransparency = 1 }, MOTION)
 			cleanup:connect(tween.Completed, function(state)
 				if state == Enum.PlaybackState.Completed then session.finish() end
@@ -370,6 +379,8 @@ function CommandPalette:open(initial: string?)
 	})
 	if not Animations.reducedMotion then
 		local fade = fadeGroup()
+		shadow:setVisible(false)
+		shadow:setVisible(true, MOTION)
 		fade.GroupTransparency = 1
 		fade.Position = UDim2.fromOffset(0, 8)
 		Animations.tween(fade, { Position = UDim2.new() }, MOTION)

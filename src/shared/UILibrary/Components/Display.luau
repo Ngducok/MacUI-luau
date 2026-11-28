@@ -3,6 +3,7 @@ local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 local AnimatedImage = require(script.Parent.AnimatedImage)
@@ -27,13 +28,13 @@ function Display.badge(text: string, kind: string?): Frame
 		BackgroundTransparency = if tinted then 0.84 else 0,
 		Theme = { BackgroundColor3 = tokens[1] },
 	}, {
-		Factory.corner(6),
+		Factory.corner("SM"),
 		Factory.padding(0, 7),
 	})
 	Factory.text({
 		Name = "Label",
 		Text = text,
-		Typography = "Hint",
+		Typography = "Badge",
 		Size = UDim2.fromScale(0, 1),
 		AutomaticSize = Enum.AutomaticSize.X,
 		TextTruncate = Enum.TextTruncate.None,
@@ -43,8 +44,52 @@ function Display.badge(text: string, kind: string?): Frame
 	return badge
 end
 
+-- Centred placeholder for a list, page or search with nothing to show: an icon, a line, and what to do next.
+function Display.empty(options: { Icon: string?, Title: string, Hint: string?, Height: number? }): Frame
+	local frame = Factory.new("Frame", {
+		Name = "Empty",
+		Size = UDim2.new(1, 0, 0, options.Height or 120),
+		BackgroundTransparency = 1,
+	}, {
+		Factory.list(6, false, {
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+		}),
+		Factory.padding(8, 16),
+	})
+	if options.Icon then
+		Icons.create({ Icon = options.Icon, Color = "TextMuted" }, 22, { LayoutOrder = 1, Parent = frame })
+	end
+	Factory.text({
+		Name = "Title",
+		Text = options.Title,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(1, 0, 0, 18),
+		LayoutOrder = 2,
+		Parent = frame,
+		Theme = { TextColor3 = "TextSecondary" },
+	})
+	if options.Hint then
+		Factory.text({
+			Name = "Hint",
+			Text = options.Hint,
+			Typography = "Description",
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextWrapped = true,
+			TextTruncate = Enum.TextTruncate.None,
+			Size = UDim2.fromScale(1, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 3,
+			Parent = frame,
+			Theme = { TextColor3 = "TextMuted" },
+		})
+	end
+	return frame
+end
+
 -- Label: title + optional value on the right.
 local Label = Control.extend("Label")
+Label.dimsWhenDisabled = true
 Display.Label = Label
 
 function Label.new(ctx, parent, options)
@@ -116,6 +161,7 @@ end
 
 -- Status badge row
 local Status = Control.extend("Status")
+Status.dimsWhenDisabled = true
 Display.Status = Status
 
 function Status.new(ctx, parent, options)
@@ -143,6 +189,7 @@ end
 
 -- Progress bar: Value 0..1 or nil for an indeterminate shimmer.
 local Progress = Control.extend("Progress")
+Progress.dimsWhenDisabled = true
 Display.Progress = Progress
 
 function Progress.new(ctx, parent, options)
@@ -224,7 +271,7 @@ function Image.new(ctx, parent, options)
 		ClipsDescendants = true,
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "Background" },
-	}, { Factory.corner(10) })
+	}, { Factory.corner("MD") })
 
 	if options.Columns and options.Frames then
 		self.animation = AnimatedImage.new({
@@ -282,9 +329,10 @@ function Display.tooltip(popups, target: GuiObject, text: string): () -> ()
 			local tip = Factory.new("Frame", {
 				Size = UDim2.fromOffset(0, 24),
 				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = Theme.Glass.Overlay,
 				Theme = { BackgroundColor3 = "SurfaceActive" },
 			}, {
-				Factory.corner(6),
+				Factory.corner("SM"),
 				Factory.stroke("PaletteBorder"),
 				Factory.padding(0, 8),
 				Factory.new("UISizeConstraint", { MaxSize = Vector2.new(260, 24) }),
@@ -300,6 +348,8 @@ function Display.tooltip(popups, target: GuiObject, text: string): () -> ()
 				content = tip,
 				anchor = target,
 				gap = 6,
+				shadow = "Small",
+				radius = 6,
 				onClose = function()
 					open = nil
 				end,
@@ -321,7 +371,7 @@ function Display.tooltip(popups, target: GuiObject, text: string): () -> ()
 	end
 end
 
--- Icon button used in headers.
+-- Icon button used in headers and toolbars. Disable it with button.Interactable = false.
 function Display.iconButton(icon: any, size: number?, callback: (() -> ())?): TextButton
 	local box = size or 26
 	local button = Factory.button({
@@ -329,24 +379,21 @@ function Display.iconButton(icon: any, size: number?, callback: (() -> ())?): Te
 		Size = UDim2.fromOffset(box, box),
 		BackgroundTransparency = 1,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
-	}, { Factory.corner(7) })
+	}, { Factory.corner("SM") })
 	local glyph = Icons.create(icon, math.round(box * 0.62), {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Parent = button,
 	})
-	button.MouseEnter:Connect(function()
-		Animations.tween(button, { BackgroundTransparency = 0 }, Theme.Motion.Hover)
-		if type(icon) == "string" then
-			Icons.tint(glyph, "TextPrimary")
-		end
-	end)
-	button.MouseLeave:Connect(function()
-		Animations.tween(button, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-		if type(icon) == "string" then
-			Icons.tint(glyph, "TextSecondary")
-		end
-	end)
+	Interact.fill(button, Interact.Looks.Quiet)
+	if type(icon) == "string" then
+		-- The glyph is created in its resting tint, so only later state changes repaint it.
+		Interact.watch(button, function(state, changed)
+			if changed then
+				Icons.tint(glyph, if state == "Disabled" then "TextDisabled" elseif state == "Idle" then "TextSecondary" else "TextPrimary")
+			end
+		end)
+	end
 	if callback then
 		button.Activated:Connect(function()
 			Util.safeCall(callback)

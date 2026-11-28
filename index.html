@@ -447,7 +447,7 @@
           ><a href="#installation">Installation</a
           ><a href="#window-options">Window options</a
           ><a href="#structure">Pages, sections &amp; cards</a
-          ><a href="#controls">Controls</a><a href="#update-log">Update Logs</a
+          ><a href="#controls">Controls</a><a href="#auto-play">Auto Play</a><a href="#update-log">Update Logs</a
           ><a href="#window-api">Window API</a
           ><a href="#account">Account profile</a
           ><a href="#notifications">Notifications &amp; dialogs</a
@@ -664,8 +664,11 @@ Page:AddSection({ Title = "Status" }):AddCard({ Title = "Welcome" })</code></pre
                   <td><code>true</code></td>
                   <td>
                     Fit through layout resizing, then at most 5% automatic
-                    downscaling. False uses explicit Scale. Both modes constrain
-                    the window to the viewport.
+                    downscaling. On a phone (touch, short side 600px or less)
+                    the scale follows the short side of the screen, from 0.72
+                    up to 1, and the window shrinks to the screen instead of
+                    shrinking its contents; narrow windows use the sidebar
+                    drawer. False uses explicit Scale.
                   </td>
                 </tr>
                 <tr>
@@ -687,12 +690,12 @@ Page:AddSection({ Title = "Status" }):AddCard({ Title = "Welcome" })</code></pre
                 <tr>
                   <td><code>Acrylic</code></td>
                   <td><code>true</code></td>
-                  <td>Translucent surface. False uses an opaque background.</td>
+                  <td>Frosted glass: translucent window and sidebar, glass section panes and grid tiles with a light-catching rim, a corner sheen and a shadow cast outside the edge. False uses opaque surfaces throughout.</td>
                 </tr>
                 <tr>
                   <td><code>BackgroundTransparency</code></td>
-                  <td><code>0.1</code></td>
-                  <td>Clamped to 0–1.</td>
+                  <td><code>0.2</code></td>
+                  <td>How much of the blurred world shows through the glass. The sidebar follows it. Clamped to 0–1.</td>
                 </tr>
                 <tr>
                   <td><code>BlurEnabled</code></td>
@@ -701,7 +704,7 @@ Page:AddSection({ Title = "Status" }):AddCard({ Title = "Welcome" })</code></pre
                 </tr>
                 <tr>
                   <td><code>BlurSize</code></td>
-                  <td><code>14</code></td>
+                  <td><code>20</code></td>
                   <td>Strength, clamped to 0–56.</td>
                 </tr>
                 <tr>
@@ -793,13 +796,17 @@ local Card = Section:AddCard({
           <h3>Page</h3>
           <p class="signature">
             Window:AddPage({ Id, Title, Description, Icon, Badge, Group,
-            Keywords, Aliases, Build, Sidebar })
+            Keywords, Aliases, Build, Sidebar, Footer })
           </p>
           <p>
             Title is required. Id defaults to lowercase Title; duplicate IDs are
             rejected. Different Group values add sidebar gaps.
             <code>Sidebar = false</code> creates a page without a navigation row
             or initial selection. The first normal page opens automatically.
+            <code>Footer = true</code> pins the page's row to the bottom of the
+            sidebar, below the scrolling list, so it stays reachable however
+            many pages there are (use it for Settings). The list fades at an
+            edge when more rows lie beyond it.
           </p>
           <p>
             Build creates content lazily once, on first open or when search
@@ -959,12 +966,16 @@ Group:AddDropdown({ Id = "sample-quality", Title = "Quality", Options = { "Low",
               <thead><tr><th>Element / module</th><th>Constructor / host</th><th>Configuration</th><th>Return / methods / state</th></tr></thead>
               <tbody>
                 <tr><td>Window (Window.Options)</td><td>MacUI:CreateWindow</td><td><a href="#window-options">All window options</a></td><td>Window; <a href="#window-api">navigation, visibility, sizing, flags, overlays, Destroy</a>. Owns pages, Store and Registry.</td></tr>
-                <tr><td>Page; tab navigation</td><td>Window:AddPage</td><td>Id, Title, Description, Icon, Badge, Group, Keywords, Aliases, Build, Sidebar</td><td>Page; AddSection, GetSections, CardCount, ScrollTo, EnsureBuilt, SetTitle, SetBadge, Destroy. No separate Tab type or AddTab.</td></tr>
+                <tr><td>Page; tab navigation</td><td>Window:AddPage</td><td>Id, Title, Description, Icon, Badge, Group, Keywords, Aliases, Build, Sidebar, Footer</td><td>Page; AddSection, GetSections, CardCount, ScrollTo, EnsureBuilt, SetTitle, SetBadge, Destroy. No separate Tab type or AddTab.</td></tr>
                 <tr><td>Section</td><td>Page:AddSection</td><td>Title, Description, Layout (List/Grid), Columns</td><td>Section; AddCard, AddPrioritySelector, AddUpdateLog, AddToggleDropdownGroup, GetCards, SetVisible, Destroy. No Section Id option or saved value.</td></tr>
                 <tr><td>Card</td><td>Section:AddCard</td><td>Id, Title, Description, Icon, AnimatedIcon, Badge, Toggle, Default, Callback, Collapsible, DefaultExpanded, Keywords, Aliases, Searchable, NavigateTo, Popover, Layout, Columns, UniqueChoices, Responsive</td><td>Card; all listed Add* controls, AddAction, GetControls, SetExpanded/IsExpanded, SetEnabled/GetEnabled, SetTitle, SetDescription, SetBadge, SetLoading, SetDisabled, SetVisible, Focus, Flash, Destroy. Toggle uses &lt;Id&gt;.enabled.</td></tr>
+                <tr><td>Auto Play</td><td>Card:AddAutoPlay</td><td>Id, UnitCatalog, CatalogProvider, Default, Callback, LayoutOrder</td><td>GetValue/SetValue, GetSteps/SetSteps, AddStep, UpdateStep, MoveStep, RemoveStep, Undo, SavePreset, LoadPreset, SetCatalog, SetVisible, SetDisabled, Destroy; queue and presets share one Store flag.</td></tr>
                 <tr><td>Button</td><td>Card:AddButton</td><td>Common + Label, Variant, Align, SearchTitle, Callback; Title is button text</td><td>Button; common methods + SetText. Action callback, no bound state.</td></tr>
-                <tr><td>Toggle</td><td>Card:AddToggle</td><td>Common + Default, Callback, OnColor, OffColor</td><td>Toggle; common methods; boolean flag.</td></tr>
+                <tr><td>ButtonRow</td><td>Card:AddButtonRow</td><td>Id, Label, Description, Align, LayoutOrder, Buttons (Title, Icon, Variant, Tooltip, Callback)</td><td>ButtonRow; common methods + GetButton. Several actions on one wrapping line; no bound state and no search entries.</td></tr>
+                <tr><td>Toggle</td><td>Card:AddToggle</td><td>Common + Default, Callback, OnColor, OffColor</td><td>Toggle; common methods; boolean flag. The whole row toggles, not only the switch.</td></tr>
                 <tr><td>Slider</td><td>Card:AddSlider</td><td>Common + Default, Callback, Min, Max, Step, Suffix, Color</td><td>Slider; common methods; numeric flag.</td></tr>
+                <tr><td>Stepper</td><td>Card:AddStepper</td><td>Common + Default, Callback, Min, Max, Step, Suffix, Width</td><td>Stepper; common methods; numeric flag. Exact counts with − and + buttons that stop at the range ends; the field also accepts typing. Values snap to Step and show its decimals.</td></tr>
+                <tr><td>Segmented</td><td>Card:AddSegmented</td><td>Common + Default, Callback, Options (2–5 strings or Value/Label/Icon objects), Width</td><td>Segmented; common methods; flag holds the chosen Value. Every choice stays visible; unknown values fall back to the first option.</td></tr>
                 <tr><td>Dropdown</td><td>Card:AddDropdown; ToggleDropdownGroup:AddDropdown</td><td>Common + Default, Callback, Options (strings or Label/Value objects), Multi, Width, Searchable</td><td>Dropdown; common + Open, Close, SetOptions, GetOptions; selected value flag. Searchable also enables menu search.</td></tr>
                 <tr><td>MultiDropdown variant</td><td>Card:AddDropdown({ Multi = true })</td><td>Dropdown options, Default array</td><td>Same Dropdown class; array flag. No separate AddMultiDropdown constructor.</td></tr>
                 <tr><td>Input / TextInput</td><td>Card:AddInput</td><td>Common + Default, Callback, Width, Placeholder, Clearable, Live, SubmitOnEnter, Validate, OnSubmit</td><td>Input; common + Focus; string flag. TextInput is an internal variable name, not a second public constructor.</td></tr>
@@ -1042,7 +1053,7 @@ TasksPriority:SetOrder({ "task-c", "task-a" }) -- appends missing task-b
 TasksPriority:SetOrder(copy, { Silent = true })
 TasksPriority:SetItems({ { Id = "task-a", Label = "Gather supplies" }, { Id = "task-d", Label = "Build" } })</code></pre>
           <p>
-            Each 38px chip uses the Settings surface, a compact rank badge, 13px label and chevron.
+            Each 38px chip uses the Settings surface, a round rank bead (a faint tint of the text colour, accent for the item being moved), 13px label and reorder arrows.
             Selection stays neutral, with accent color limited to the rank. Activate a chip to open
             its anchored position popover; activate it again to close, or another chip to switch anchors.
             A position button moves the item and closes the popover. Moving removes and inserts the
@@ -1078,6 +1089,124 @@ TasksPriority:SetItems({ { Id = "task-a", Label = "Gather supplies" }, { Id = "t
             flags and room-priority.enabled, synchronizes them with room-priority-order stable IDs,
             and coalesces legacy imports. Filters still demonstrates ToggleDropdownGroup separately.
             None of those feature names, room labels or flag mappings belong to the selector module.
+          </p>
+          <h3 id="auto-play">Auto Play: embedded unit editor</h3>
+          <p>
+            Auto Play is a dedicated peer page in the existing hub sidebar. Register it once with
+            Window:AddPage and open it with Window:SelectPage("auto-play"). The hub retains its
+            title, active sidebar state, back/forward history, window controls, drag, resize and theme.
+            The full demo explicitly labels its optional sample catalog with a Preview label and
+            “(demo)” unit names. Four sample units and six steps preview editing, repeated units,
+            Upgrade actions, delays and a disabled step. Sample units have neutral placeholders;
+            no uploaded image IDs or live inventory are fabricated. The library itself supplies
+            no units. No gameplay actions run automatically. Reopening the page keeps the same editor instance.
+          </p>
+          <p>
+            The editor has three regions inside the page: a one-row preset toolbar, the unit list
+            (44% of the width) and the queue (56%). Both panes end together, as tall as the taller one's
+            content and at most the visible page height; past that their lists scroll. On an Acrylic window
+            they are frosted glass panes with a rim. The toolbar
+            holds the preset picker, Save (writes the selected preset, or asks for a name when none is
+            selected) and a “…” menu with Load preset, Save as new preset and Clear queue. Pass
+            <code>Preview = true</code> to show an accent Preview label when no game integration is
+            connected. Picking a unit slides a marker to it and opens the editor docked at the bottom
+            of the list: Place/Upgrade switch, a ×count or Lv stepper, variant when the unit has
+            variants, a sliders button for delay, slot and condition, and Add to queue. Queue rows show
+            a numbered node on a timeline, thumbnail, name and action summary, an Off or Missing unit
+            tag when it applies, and a “…” menu (Edit, Turn on/off, Remove); up/down arrows appear on
+            the hovered or open row, and always on touch-only devices. Common rarity names (Common,
+            Uncommon, Rare, Epic, Legendary, Mythic, Secret) colour the unit's rarity label and frame its
+            thumbnail with the matching Rarity* theme token; other rarities stay neutral. Clicking a row expands it in place; changes apply immediately. New steps slide in,
+            reordered rows glide to their place and removed rows collapse.
+          </p>
+          <pre><code class="language-luau">-- unitCatalog comes from your game integration, not MacUI.
+local AutoPlayPage = Window:AddPage({
+    Id = "auto-play", Title = "Auto Play", Icon = "play",
+    Description = "Configure unit placement and upgrade actions.",
+})
+local host = AutoPlayPage:AddSection({}):AddCard({ Title = "Auto Play", Searchable = false })
+host.header.Visible = false -- The existing hub header already shows the page title.
+local editor = host:AddAutoPlay({
+    Id = "auto-play", -- Stable Store flag for the queue and named presets.
+    UnitCatalog = unitCatalog,
+    -- Or CatalogProvider = function() return gameUnitProvider:GetUnits() end,
+    Callback = function(steps, reason)
+        -- Receive a copy; implement gameplay execution in your integration.
+    end,
+})</code></pre>
+          <p>
+            Each catalog record requires a stable, unique <code>UnitId</code> and <code>Name</code>.
+            <code>ImageAssetId</code> accepts a positive integer, numeric string or
+            <code>rbxassetid://...</code> URI containing digits. Supply actual uploaded Roblox image
+            IDs from the game; UnitId is never treated as an image ID. Optional fields:
+            <code>Rarity</code>, positive integer <code>MaxPlace</code>, and
+            <code>Variants = { { VariantId, Name, ImageAssetId } }</code>.
+            Variant images fall back to the base image. Catalog, preview and queue share the same
+            image resolver. Missing/invalid IDs emit developer warnings and show a neutral placeholder.
+            Roblox asset permissions still apply; unavailable images retain the placeholder.
+          </p>
+          <pre><code class="language-luau">-- Map actual game records; these variables are supplied by your provider.
+local unitCatalog = {
+    {
+        UnitId = unit.Id, Name = unit.Name, ImageAssetId = unit.ImageAssetId,
+        Rarity = unit.Rarity, MaxPlace = unit.MaxPlace,
+        Variants = unit.Variants,
+    },
+}
+editor:SetCatalog(unitCatalog) -- Replace metadata without discarding queued steps.</code></pre>
+          <p>
+            CatalogProvider is optional and runs once asynchronously at construction; return the
+            same catalog array format. Errors display a load message without breaking the host.
+            Call SetCatalog for later inventory changes. Search matches name, rarity and ID.
+            In the Studio demo builder, pass <code>{ AutoPlayDemo = false }</code> as the second
+            argument to disable fixtures. In examples/executor.luau, the equivalent final line is
+            <code>return buildDemo(nil, { AutoPlayDemo = false })</code>. Supplying UnitCatalog
+            (including an empty table) or CatalogProvider as a demo option always disables fixtures.
+            Select a unit to configure Place/Upgrade, count/target level, delay in seconds, target
+            slot, optional condition and enabled state inline. The editor stores conditions as text;
+            it does not evaluate them. MaxPlace is metadata for the game integration to enforce.
+          </p>
+          <p>
+            Steps have independent stable StepId values and reference UnitId and optional VariantId.
+            Metadata and images are resolved from the catalog. Queue selection expands the row in place;
+            edits update the existing row. Up/down controls reorder, Remove deletes and Undo restores
+            the last removed step. Unavailable units stay in saved queues for later recovery.
+            Below 540 layout pixels or 420 displayed pixels, panels stack inside the existing page. Catalog and queue have
+            bounded list scrollers; the host page handles the rest of the editor's height.
+            The preset toolbar stays one row at every width.
+            Switching to another page hides the editor through the existing page lifecycle;
+            it does not clear selection, queue or presets. Destroying the page destroys its Card
+            and editor. Auto Play does not add another ScreenGui, window, sidebar or navigation API.
+          </p>
+          <pre><code class="language-luau">local stepId = editor:AddStep({
+    UnitId = unit.Id, Action = "Place", Count = 1, Delay = 0, Enabled = true,
+})
+editor:UpdateStep(stepId, { Action = "Upgrade", TargetLevel = 2 })
+editor:MoveStep(stepId, 1) -- One-based queue position.
+editor:RemoveStep(stepId)
+editor:Undo() -- false if nothing can be restored.
+local steps = editor:GetSteps() -- Independent copies, in execution order.
+
+editor:SavePreset("My preset")
+editor:LoadPreset("My preset")
+editor:SetSteps({}) -- Clear queue; preserve saved presets.
+local state = editor:GetValue() -- { Steps = {...}, Presets = { [name] = {...} } }
+editor:SetValue(state) -- Validate and restore both queue and presets.</code></pre>
+          <p>
+            Default supplies initial steps with unique StepId values. Place requires a positive
+            integer Count (default 1); Upgrade uses a positive integer TargetLevel (default 1).
+            Delay is finite and nonnegative (default 0); Enabled defaults to true. Condition and
+            TargetSlot are optional strings. Invalid imports fail before changing queue state.
+            Callback receives copies of steps and a reason: Add, Update, Move, Remove, Undo,
+            Reset, SavePreset, LoadPreset or Import. SetVisible, SetDisabled and Destroy use the
+            usual component lifecycle; destroying the host also removes the editor's listeners.
+          </p>
+          <p>
+            Presets live under the editor's Store flag and participate in Window:ExportConfig(),
+            Window:ImportConfig() and the existing Persistence adapter. Save overwrites the named
+            preset; Load restores it; Reset clears only the current queue. Without an adapter,
+            presets last for the current session only. No disk persistence or gameplay executor
+            is implied. See Persistence for an executor readfile/writefile adapter.
           </p>
           <h3 id="update-log">UpdateLog: feature changes</h3>
           <p>
@@ -1168,6 +1297,31 @@ Volume:SetValue(75)</code></pre>
             Values snap to Step and clamp to Min/Max. Color customizes the
             filled track.
           </p>
+          <h3>Stepper</h3>
+          <pre><code class="language-luau">local Targets = Card:AddStepper({
+    Id = "targets", Title = "Targets at once", Min = 1, Max = 5,
+    Default = 1, Step = 1, Suffix = "units",
+    Callback = function(value) print("Targets:", value) end,
+})
+Targets:SetValue(3)</code></pre>
+          <p>
+            For exact counts where a slider is too coarse. The − and + buttons
+            stop at Min and Max; typed values snap to Step and clamp. Suffix
+            shows a unit beside the field.
+          </p>
+          <h3>Segmented</h3>
+          <pre><code class="language-luau">local Part = Card:AddSegmented({
+    Id = "aim-part", Title = "Target part",
+    Options = { "Head", "Torso", { Value = "closest", Label = "Closest", Icon = "crosshairs" } },
+    Default = "Torso",
+    Callback = function(value) print("Part:", value) end,
+})
+Part:SetValue("Head")</code></pre>
+          <p>
+            Two to five short choices, all visible at once, with a selection
+            that slides between them. Use Dropdown for longer lists. Segments
+            share the width equally (72px each unless Width is set).
+          </p>
           <h3>Dropdown</h3>
           <pre><code class="language-luau">local Quality = Card:AddDropdown({
     Id = "quality", Title = "Quality", Width = 160, Searchable = true,
@@ -1198,10 +1352,25 @@ Card:AddButton({
     Callback = function() print("Reset requested") end,
 })</code></pre>
           <p>
-            Variants: Primary, Secondary, Ghost, Destructive. Label puts the
-            button on the right of a titled row. Buttons are actions with no
-            stored value. <code>SetText(text)</code> changes the button label.
+            Variants: Primary (the one main action of a screen), Secondary,
+            Ghost, Destructive (quiet, red label) and Danger (filled red, for a
+            final confirmation). Every variant has hover, press and disabled
+            states. Label puts the button on the right of a titled row. Buttons
+            are actions with no stored value. <code>SetText(text)</code>
+            changes the button label.
           </p>
+          <p>
+            Related actions share one line with
+            <code>Card:AddButtonRow</code>; the buttons wrap when the card is
+            narrow. Each entry takes Title, Icon, Variant, Tooltip and Callback.
+            <code>GetButton(index)</code> returns one of its buttons.
+          </p>
+          <pre><code class="language-luau">Card:AddButtonRow({
+    Buttons = {
+        { Title = "Save", Variant = "Primary", Callback = function() print("Saved") end },
+        { Title = "Revert", Callback = function() print("Reverted") end },
+    },
+})</code></pre>
           <h3>Input</h3>
           <pre><code class="language-luau">local Name = Card:AddInput({
     Id = "preset-name", Title = "Preset name", Default = "Default",
@@ -1308,6 +1477,14 @@ Progress:SetValue(nil) -- Indeterminate.</code></pre>
                 </tr>
                 <tr>
                   <td>
+                    <code>SetGlass(number)</code>,
+                    <code>SetBlurSize(number)</code>,
+                    <code>SetAccent(Color3?)</code>
+                  </td>
+                  <td>Live glass: window transparency (0–1, Acrylic windows; the sidebar follows), world blur strength (0–56, 0 turns it off) and one accent for every theme (nil restores each theme's own).</td>
+                </tr>
+                <tr>
+                  <td>
                     <code>AddPage(options)</code>, <code>GetPage(id)</code>,
                     <code>SelectPage(id)</code>
                   </td>
@@ -1376,7 +1553,8 @@ Progress:SetValue(nil) -- Indeterminate.</code></pre>
           <p>
             Library methods: <code>MacUI:SetTheme(name)</code>,
             <code>MacUI:RegisterTheme(name, tokens)</code>,
-            <code>MacUI:SetReducedMotion(bool)</code>. Advanced exports:
+            <code>MacUI:SetReducedMotion(bool)</code>,
+            <code>MacUI:SetAccent(Color3?)</code>. Advanced exports:
             <code>MacUI.Theme</code>, <code>MacUI.Icons</code>,
             <code>MacUI.AnimatedImage</code>. <code>MacUI.UpdateLogs</code> is the optional
             scoped callback for registering the library's current feature changes.
@@ -1554,10 +1732,22 @@ Window:SetTheme("Midnight")</code></pre>
             <code>TextMuted</code> <code>TextDisabled</code> <code>Accent</code>
             <code>Success</code> <code>Warning</code> <code>Danger</code>
             <code>UpdateAdded</code> <code>UpdateFixed</code> <code>UpdateRemoved</code> <code>UpdateText</code>
+            <code>RarityCommon</code> <code>RarityUncommon</code> <code>RarityRare</code> <code>RarityEpic</code>
+            <code>RarityLegendary</code> <code>RarityMythic</code> <code>RaritySecret</code>
             <code>Palette</code> <code>PaletteBorder</code>
             <code>PaletteSelected</code> <code>PaletteDivider</code>
             <code>PalettePlaceholder</code> <code>Knob</code>
-            <code>OnAccent</code> <code>Scrim</code>.
+            <code>OnAccent</code> <code>OnDanger</code> <code>Scrim</code> <code>Sheen</code>
+            <code>GlassRim</code>. <code>GlassRim</code> is a ColorSequence (top to bottom)
+            for the edge of glass surfaces; it is drawn opaque, since a translucent UIStroke
+            overlaps itself at rounded corners and the corners show brighter than the edges.
+          </p>
+          <p>
+            MacUI.Theme.Glass holds the BackgroundTransparency of each frosted
+            layer of an Acrylic window: Window, Sidebar, Pane (section groups),
+            Tile (grid cards), Selection, Overlay (popups, toasts, palette) and
+            Drawer (the narrow-layout sidebar over the page). Roblox blurs only
+            the 3D world, not UI behind UI, so overlays stay nearly solid.
           </p>
           <h3>Typography</h3>
           <p>
@@ -1591,6 +1781,11 @@ Window:SetTheme("Midnight")</code></pre>
                   <td>Medium</td>
                 </tr>
                 <tr>
+                  <td>SectionHeader</td>
+                  <td>12</td>
+                  <td>SemiBold</td>
+                </tr>
+                <tr>
                   <td>Control</td>
                   <td>13</td>
                   <td>Regular</td>
@@ -1603,6 +1798,16 @@ Window:SetTheme("Midnight")</code></pre>
                 <tr>
                   <td>Hint</td>
                   <td>11</td>
+                  <td>Medium</td>
+                </tr>
+                <tr>
+                  <td>Badge (status pills, counts)</td>
+                  <td>12</td>
+                  <td>SemiBold</td>
+                </tr>
+                <tr>
+                  <td>Label (captions above compact fields)</td>
+                  <td>12</td>
                   <td>Medium</td>
                 </tr>
                 <tr>

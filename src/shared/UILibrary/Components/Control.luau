@@ -1,8 +1,15 @@
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
+local Interact = require(Core.Interact)
 local Cleanup = require(Core.Cleanup)
 local Util = require(Core.Util)
+
+-- How much of a fill survives while its control is disabled.
+local DISABLED_OPACITY = 0.45
+-- Fill transparency a control had before it was disabled, restored when it is enabled again.
+local enabledAlpha = setmetatable({}, { __mode = "k" })
 
 -- Shared base for every control: a row with title/description on the left and a widget on the right.
 local Control = {}
@@ -18,7 +25,8 @@ export type Context = {
 	cardTitle: string?,
 }
 
-function Control.new(ctx: Context, parent: GuiObject, options: { [string]: any }, stacked: boolean?)
+-- clickable: the row itself is a button, so a small widget (a switch) can be operated from anywhere on its row.
+function Control.new(ctx: Context, parent: GuiObject, options: { [string]: any }, stacked: boolean?, clickable: boolean?)
 	local self = setmetatable({
 		ctx = ctx,
 		options = options,
@@ -28,13 +36,17 @@ function Control.new(ctx: Context, parent: GuiObject, options: { [string]: any }
 	}, Control)
 
 	local hasText = options.Title ~= nil or options.Description ~= nil
-	self.Instance = self.cleanup:add(Factory.new("Frame", {
+	local row = {
 		Name = options.Id or options.Title or "Control",
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
 		LayoutOrder = options.LayoutOrder or 0,
-	}, {
+	}
+	if clickable then
+		row.AutoButtonColor, row.Text = false, ""
+	end
+	self.Instance = self.cleanup:add(Factory.new(if clickable then "TextButton" else "Frame", row, {
 		Factory.list(if stacked then 8 else 12, not stacked, {
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			HorizontalFlex = if stacked then nil else Enum.UIFlexAlignment.None,
@@ -156,15 +168,42 @@ function Control:normalize(value: any): any
 	return value
 end
 
+-- Simple controls set this so their fills fade with their text. Composite workspaces manage their own states.
+Control.dimsWhenDisabled = false
+
+local function dimFill(inst: GuiObject, disabled: boolean)
+	if disabled then
+		local alpha = inst.BackgroundTransparency
+		if enabledAlpha[inst] == nil and type(alpha) == "number" and alpha < 1 then
+			enabledAlpha[inst] = alpha
+			Animations.tween(inst, { BackgroundTransparency = 1 - (1 - alpha) * DISABLED_OPACITY })
+		end
+	elseif enabledAlpha[inst] ~= nil then
+		Animations.tween(inst, { BackgroundTransparency = enabledAlpha[inst] })
+		enabledAlpha[inst] = nil
+	end
+end
+
 function Control:SetDisabled(disabled: boolean)
 	self.disabled = disabled
 	self.Instance.Interactable = not disabled
 	local alpha = if disabled then 0.55 else 0
+	local dims = self.dimsWhenDisabled
 	for _, inst in self.Instance:GetDescendants() do
 		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
 			Theme.setTextDisabled(inst, disabled)
 		elseif inst:IsA("ImageLabel") then
 			inst.ImageTransparency = alpha
+		end
+		if dims and inst:IsA("GuiObject") then
+			if Interact.painted[inst] then
+				-- Painted surfaces show their own Disabled look as soon as they stop being interactable.
+				if inst:IsA("GuiButton") then
+					inst.Interactable = not disabled
+				end
+			else
+				dimFill(inst, disabled)
+			end
 		end
 	end
 end

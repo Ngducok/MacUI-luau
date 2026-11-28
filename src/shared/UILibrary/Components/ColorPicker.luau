@@ -53,7 +53,7 @@ local function field(width: number, order: number, parent: Instance)
 		LayoutOrder = order,
 		Parent = parent,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
-	}, { Factory.corner(7), Factory.padding(0, 8) })
+	}, { Factory.corner("SM"), Factory.padding(0, 8) })
 	return Factory.text({
 		ClassName = "TextBox",
 		Size = UDim2.fromScale(1, 1),
@@ -75,7 +75,7 @@ function ColorPicker.new(ctx, parent, options)
 		BackgroundTransparency = 0,
 		LayoutOrder = 2,
 		Parent = self.widget,
-	}, { Factory.corner(7), Factory.stroke("Border") })
+	}, { Factory.corner("SM"), Factory.stroke("Border") })
 	self.swatch = swatch
 
 	self.hexLabel = Factory.text({
@@ -177,13 +177,13 @@ function ColorPicker:Open()
 		LayoutOrder = 1,
 		ClipsDescendants = false,
 		Parent = surface,
-	}, { Factory.corner(8) })
+	}, { Factory.corner("MD") })
 	local white = Factory.new("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		Parent = sv,
 	}, {
-		Factory.corner(8),
+		Factory.corner("MD"),
 		Factory.new("UIGradient", { Transparency = NumberSequence.new(0, 1) }),
 	})
 	Factory.new("Frame", {
@@ -192,25 +192,25 @@ function ColorPicker:Open()
 		ZIndex = 2,
 		Parent = sv,
 	}, {
-		Factory.corner(8),
+		Factory.corner("MD"),
 		Factory.new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }),
 	})
 	white.ZIndex = 1
 	local svCursor = cursor(sv, 12)
 
-	local hueBar = bar(12, 2, surface)
+	local hueBar = bar(14, 2, surface)
 	local stops = {}
 	for i = 0, 6 do
 		table.insert(stops, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 % 1, 1, 1)))
 	end
 	Factory.new("UIGradient", { Color = ColorSequence.new(stops), Parent = hueBar })
-	local hueCursor = cursor(hueBar, 14)
+	local hueCursor = cursor(hueBar, 16)
 
 	local alphaBar, alphaCursor, alphaGradient
 	if self.hasAlpha then
-		alphaBar = bar(12, 3, surface)
+		alphaBar = bar(14, 3, surface)
 		alphaGradient = Factory.new("UIGradient", { Transparency = NumberSequence.new(0, 1), Parent = alphaBar })
-		alphaCursor = cursor(alphaBar, 14)
+		alphaCursor = cursor(alphaBar, 16)
 	end
 
 	local inputs = Factory.new("Frame", {
@@ -335,7 +335,7 @@ function ColorPicker:Open()
 			BackgroundColor3 = color,
 			LayoutOrder = i,
 			Parent = recentRow,
-		}, { Factory.corner(6), Factory.stroke("Border") })
+		}, { Factory.corner("SM"), Factory.stroke("Border") })
 		chip.Activated:Connect(function()
 			h, s, v = color:ToHSV()
 			commit()

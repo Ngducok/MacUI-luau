@@ -51,15 +51,17 @@ function Section.new(page, options: Options)
 			BackgroundTransparency = 1,
 			LayoutOrder = 1,
 			Parent = self.Instance,
-		}, { Factory.list(2), Factory.padding(4, 2, 0, 2) })
+		}, { Factory.list(2), Factory.padding(6, 4, 0, 4) })
 
 		if options.Title then
+			-- A quiet caption: the rows it introduces carry the weight, not the label above them.
 			self.titleLabel = Factory.text({
 				Text = options.Title,
-				Typography = "Section",
-				Size = UDim2.new(1, 0, 0, 18),
+				Typography = "SectionHeader",
+				Size = UDim2.new(1, 0, 0, 16),
 				LayoutOrder = 1,
 				Parent = head,
+				Theme = { TextColor3 = "TextSecondary" },
 			})
 		end
 		if options.Description then
@@ -72,7 +74,7 @@ function Section.new(page, options: Options)
 				AutomaticSize = Enum.AutomaticSize.Y,
 				LayoutOrder = 2,
 				Parent = head,
-				Theme = { TextColor3 = "TextSecondary" },
+				Theme = { TextColor3 = "TextMuted" },
 			})
 		end
 	end
@@ -97,10 +99,13 @@ function Section.new(page, options: Options)
 		end)
 		self:_fitGrid()
 	else
+		-- On an Acrylic window the group is a frosted pane over the glass, edged by its rim.
+		local glass = self.ctx.glass == true
+		local rim = if glass then Factory.rim() else nil
 		self.container = Factory.new("Frame", {
 			Name = "Group",
 			Size = UDim2.fromScale(1, 0),
-			BackgroundTransparency = 0.04,
+			BackgroundTransparency = if glass then Theme.Glass.Pane else 0.04,
 			AutomaticSize = Enum.AutomaticSize.Y,
 			LayoutOrder = 2,
 			Parent = self.Instance,
@@ -108,7 +113,16 @@ function Section.new(page, options: Options)
 		}, {
 			Factory.corner(Theme.get("RadiusCard")),
 			Factory.list(0),
+			rim,
 		})
+		if rim then
+			-- Hosts that clear the group's fill to run edge to edge (Auto Play's editor) clear its rim with it;
+			-- otherwise their own panels would sit on top of the outline.
+			local container = self.container
+			self.cleanup:connect(container:GetPropertyChangedSignal("BackgroundTransparency"), function()
+				rim.Enabled = container.BackgroundTransparency < 1
+			end)
+		end
 	end
 
 	return self
@@ -142,7 +156,8 @@ function Section:_refresh()
 					Name = "RowDivider",
 					AnchorPoint = Vector2.new(0.5, 0),
 					Position = UDim2.fromScale(0.5, 0),
-					Size = UDim2.new(1, -32, 0, 1),
+					-- Inset to the same 14px gutter as the row text.
+					Size = UDim2.new(1, -28, 0, 1),
 					BackgroundTransparency = 0.45,
 					LayoutOrder = 0,
 					Parent = card.Instance,
@@ -170,13 +185,14 @@ function Section:AddToggleDropdownGroup(options): any
 	return group
 end
 
-function Section:AddPrioritySelector(options): any
+-- Section-level elements live in a header-less host card that follows the element's visibility and lifetime.
+local function hosted(section, method: string, defaultTitle: string, options)
 	options = table.clone(options or {})
-	local host = self:AddCard({ Title = options.Title or "Priority", Searchable = false })
+	local host = section:AddCard({ Title = options.Title or defaultTitle, Searchable = false })
 	host.header.Visible = false
 	host.content:FindFirstChildOfClass("UIPadding").PaddingTop = UDim.new(0, Theme.get("SpacingMedium"))
-	local ok, element = pcall(host.AddPrioritySelector, host, options)
-	if not ok then host:Destroy(); error(element, 2) end
+	local ok, element = pcall(host[method], host, options)
+	if not ok then host:Destroy(); error(element, 3) end
 	local setVisible, onDestroy = element.SetVisible, element.onDestroy
 	element.SetVisible = function(control, visible)
 		setVisible(control, visible)
@@ -189,23 +205,12 @@ function Section:AddPrioritySelector(options): any
 	return element
 end
 
+function Section:AddPrioritySelector(options): any
+	return hosted(self, "AddPrioritySelector", "Priority", options)
+end
+
 function Section:AddUpdateLog(options): any
-	options = table.clone(options or {})
-	local host = self:AddCard({ Title = options.Title or "Update Logs", Searchable = false })
-	host.header.Visible = false
-	host.content:FindFirstChildOfClass("UIPadding").PaddingTop = UDim.new(0, Theme.get("SpacingMedium"))
-	local ok, element = pcall(host.AddUpdateLog, host, options)
-	if not ok then host:Destroy(); error(element, 2) end
-	local setVisible, onDestroy = element.SetVisible, element.onDestroy
-	element.SetVisible = function(control, visible)
-		setVisible(control, visible)
-		host:SetVisible(visible)
-	end
-	element.onDestroy = function(control)
-		onDestroy(control)
-		host:Destroy()
-	end
-	return element
+	return hosted(self, "AddUpdateLog", "Update Logs", options)
 end
 
 function Section:_forget(card)

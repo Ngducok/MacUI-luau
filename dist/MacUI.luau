@@ -1,6 +1,6 @@
 -- MacUI | https://github.com/Ngducok/MacUI-luau
 local nodes = { [""] = { Name = "MacUI" } }
-for _, path in { "Components", "Core", "Data", "Overlays", "Window", "Components/AnimatedImage", "Components/Button", "Components/Card", "Components/ColorPicker", "Components/Control", "Components/Display", "Components/Dropdown", "Components/Input", "Components/Keybind", "Components/PrioritySelector", "Components/Slider", "Components/Toggle", "Components/UpdateLog", "Core/Animations", "Core/Blur", "Core/Cleanup", "Core/Factory", "Core/Icons", "Core/Input", "Core/Registry", "Core/Store", "Core/Theme", "Core/Util", "Data/UpdateLogs", "Overlays/CommandPalette", "Overlays/Dialog", "Overlays/Notifications", "Overlays/PopupManager", "Window/Account", "Window/DragResize", "Window/MobileLauncher", "Window/Page", "Window/Section", "Window/Sidebar", "Window/Window" } do
+for _, path in { "Components", "Core", "Data", "Overlays", "Window", "Components/AnimatedImage", "Components/AutoPlayFeature", "Components/Button", "Components/ButtonRow", "Components/Card", "Components/ColorPicker", "Components/Control", "Components/Display", "Components/Dropdown", "Components/Input", "Components/Keybind", "Components/Primitives", "Components/PrioritySelector", "Components/Segmented", "Components/Slider", "Components/Stepper", "Components/Toggle", "Components/UpdateLog", "Core/Animations", "Core/Blur", "Core/Cleanup", "Core/Factory", "Core/Icons", "Core/Input", "Core/Interact", "Core/Registry", "Core/Shadow", "Core/Store", "Core/Theme", "Core/Util", "Data/UpdateLogs", "Overlays/CommandPalette", "Overlays/Dialog", "Overlays/Notifications", "Overlays/PopupManager", "Window/Account", "Window/DragResize", "Window/MobileLauncher", "Window/Page", "Window/Section", "Window/Sidebar", "Window/Window", "Components/AutoPlayFeature/StepStore", "Components/AutoPlayFeature/UnitCatalogStore" } do
     local parent, name = string.match(path, "^(.*)/([^/]+)$")
     if not name then parent, name = "", path end
     local node = { Name = name, Parent = nodes[parent] }
@@ -166,46 +166,1754 @@ return AnimatedImage
 
 end
 
+-- Components/AutoPlayFeature/StepStore
+loaders[nodes["Components/AutoPlayFeature/StepStore"]] = function(script, require)
+local Steps = {}
+Steps.__index = Steps
+
+local function text(value, name)
+	assert(type(value) == "string" and value:match("%S"), `{name} must be a non-empty string`)
+	return value
+end
+
+local function number(value, name, minimum, integer)
+	assert(type(value) == "number" and value >= minimum and value < math.huge and (not integer or value % 1 == 0), `{name} is invalid`)
+	return value
+end
+
+local function normalize(step)
+	assert(type(step) == "table", "Step must be a table")
+	assert(step.Action == "Place" or step.Action == "Upgrade", "Action must be Place or Upgrade")
+	assert(step.Enabled == nil or type(step.Enabled) == "boolean", "Enabled must be a boolean")
+	local result = { StepId = text(step.StepId, "StepId"), UnitId = text(step.UnitId, "UnitId"),
+		Action = step.Action, Enabled = step.Enabled ~= false,
+		Delay = number(step.Delay or 0, "Delay", 0, false) }
+	if step.Action == "Place" then result.Count = number(step.Count or 1, "Count", 1, true)
+	else result.TargetLevel = number(step.TargetLevel or 1, "TargetLevel", 1, true) end
+	for _, key in { "VariantId", "Condition", "TargetSlot" } do
+		if step[key] ~= nil and step[key] ~= "" then result[key] = text(step[key], key) end
+	end
+	return result
+end
+
+function Steps.normalize(records)
+	assert(type(records) == "table", "Steps must be an array")
+	local result, seen = {}, {}
+	for _, step in ipairs(records) do
+		local copy = normalize(step)
+		assert(not seen[copy.StepId], `Duplicate StepId: {copy.StepId}`)
+		seen[copy.StepId] = true
+		table.insert(result, copy)
+	end
+	for key in records do
+		assert(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #result, "Steps must be a dense array")
+	end
+	return result
+end
+
+function Steps.new(records)
+	local self = setmetatable({ sequence = 0, used = {} }, Steps)
+	self:SetSteps(records or {})
+	return self
+end
+
+function Steps:GetSteps()
+	local result = {}
+	for _, step in self.records do table.insert(result, table.clone(step)) end
+	return result
+end
+
+function Steps:Find(id)
+	for i, step in self.records do
+		if step.StepId == id then return table.clone(step), i end
+	end
+	return nil
+end
+
+function Steps:SetSteps(records)
+	self.records = Steps.normalize(records)
+	for _, step in self.records do self.used[step.StepId] = true end
+	self.removed = nil
+end
+
+function Steps:Add(fields)
+	assert(type(fields) == "table", "Step fields must be a table")
+	local step = table.clone(fields)
+	local id
+	repeat self.sequence += 1; id = `step_{self.sequence}` until not self.used[id]
+	step.StepId = id
+	step = normalize(step)
+	self.used[id] = true
+	table.insert(self.records, step)
+	return id
+end
+
+function Steps:Update(id, fields)
+	local step, index = self:Find(id)
+	assert(step, `Unknown StepId: {id}`)
+	assert(type(fields) == "table", "Step fields must be a table")
+	for key, value in fields do step[key] = value end
+	step.StepId = id
+	self.records[index] = normalize(step)
+end
+
+function Steps:Move(id, target)
+	local step, index = self:Find(id)
+	assert(step, `Unknown StepId: {id}`)
+	number(target, "Target position", 1, true)
+	assert(target <= #self.records, "Target position is outside queue")
+	table.remove(self.records, index)
+	table.insert(self.records, target, step)
+end
+
+function Steps:Remove(id)
+	local step, index = self:Find(id)
+	assert(step, `Unknown StepId: {id}`)
+	table.remove(self.records, index)
+	self.removed = { step = step, index = index }
+end
+
+function Steps:Undo()
+	local removed = self.removed
+	if not removed or self:Find(removed.step.StepId) then return false end
+	table.insert(self.records, math.min(removed.index, #self.records + 1), removed.step)
+	self.removed = nil
+	return true
+end
+
+function Steps.normalizeState(value)
+	assert(type(value) == "table" and type(value.Presets) == "table", "Auto Play state needs Steps and Presets")
+	local result = { Steps = Steps.normalize(value.Steps), Presets = {} }
+	for name, records in value.Presets do result.Presets[text(name, "Preset name")] = Steps.normalize(records) end
+	return result
+end
+
+return Steps
+
+end
+
+-- Components/AutoPlayFeature/UnitCatalogStore
+loaders[nodes["Components/AutoPlayFeature/UnitCatalogStore"]] = function(script, require)
+local Catalog = {}
+Catalog.__index = Catalog
+
+local function text(value, name)
+	assert(type(value) == "string" and value:match("%S"), `{name} must be a non-empty string`)
+	return value
+end
+
+function Catalog.toImageUri(value)
+	if type(value) == "number" then
+		if value <= 0 or value % 1 ~= 0 or value > 9007199254740991 then return nil end
+		value = string.format("%.0f", value)
+	end
+	if type(value) ~= "string" then return nil end
+	local digits = value:match("^rbxassetid://(%d+)$") or value:match("^(%d+)$")
+	return if digits and digits:match("[1-9]") then "rbxassetid://" .. digits else nil
+end
+
+function Catalog.new(records)
+	assert(type(records) == "table", "UnitCatalog must be an array")
+	local self = setmetatable({ units = {}, byId = {} }, Catalog)
+	for i, record in ipairs(records) do
+		assert(type(record) == "table", "Unit record must be a table")
+		local id = text(record.UnitId, "UnitId")
+		assert(not self.byId[id], `Duplicate UnitId: {id}`)
+		local image = Catalog.toImageUri(record.ImageAssetId)
+		if not image then warn(`[MacUI Auto Play] {id}: missing or invalid ImageAssetId`) end
+		assert(record.Rarity == nil or type(record.Rarity) == "string", "Rarity must be a string")
+		assert(record.MaxPlace == nil or type(record.MaxPlace) == "number" and record.MaxPlace > 0 and record.MaxPlace < math.huge and record.MaxPlace % 1 == 0, "MaxPlace must be a positive integer")
+		assert(record.Variants == nil or type(record.Variants) == "table", "Variants must be an array")
+		local unit = { UnitId = id, Name = text(record.Name, "Name"), ImageAssetId = image,
+			Rarity = record.Rarity, MaxPlace = record.MaxPlace, Variants = {} }
+		local seen = {}
+		for _, variant in ipairs(record.Variants or {}) do
+			assert(type(variant) == "table", "Variant must be a table")
+			local variantId = text(variant.VariantId, "VariantId")
+			assert(not seen[variantId], `Duplicate VariantId: {variantId}`)
+			seen[variantId] = true
+			local uri = Catalog.toImageUri(variant.ImageAssetId)
+			if variant.ImageAssetId ~= nil and not uri then
+				warn(`[MacUI Auto Play] {id}/{variantId}: invalid ImageAssetId; using base image`)
+			end
+			table.insert(unit.Variants, table.freeze({ VariantId = variantId,
+				Name = text(variant.Name or variantId, "Variant name"), ImageAssetId = uri }))
+		end
+		table.freeze(unit.Variants)
+		self.units[i], self.byId[id] = table.freeze(unit), unit
+	end
+	for key in records do
+		assert(type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #self.units, "UnitCatalog must be a dense array")
+	end
+	return self
+end
+
+function Catalog:Get(id)
+	return self.byId[id]
+end
+
+function Catalog:Search(query)
+	query = string.lower(query or "")
+	local result = {}
+	for _, unit in self.units do
+		if string.find(string.lower(`{unit.Name} {unit.Rarity or ""} {unit.UnitId}`), query, 1, true) then
+			table.insert(result, unit)
+		end
+	end
+	return result
+end
+
+function Catalog:Image(id, variantId)
+	local unit = self:Get(id)
+	if not unit then return nil end
+	for _, variant in unit.Variants do
+		if variant.VariantId == variantId then return variant.ImageAssetId or unit.ImageAssetId end
+	end
+	return unit.ImageAssetId
+end
+
+return Catalog
+
+end
+
+-- Components/AutoPlayFeature
+loaders[nodes["Components/AutoPlayFeature"]] = function(script, require)
+local Components = script.Parent
+local Core = Components.Parent.Core
+local Factory = require(Core.Factory)
+local Theme = require(Core.Theme)
+local Icons = require(Core.Icons)
+local Animations = require(Core.Animations)
+local Interact = require(Core.Interact)
+local Cleanup = require(Core.Cleanup)
+local Store = require(Core.Store)
+local Util = require(Core.Util)
+local PopupManager = require(Components.Parent.Overlays.PopupManager)
+local Control = require(Components.Control)
+local Dropdown = require(Components.Dropdown)
+local Button = require(Components.Button)
+local Display = require(Components.Display)
+local Primitives = require(Components.Primitives)
+local Catalog = require(script.UnitCatalogStore)
+local Steps = require(script.StepStore)
+local UserInputService = game:GetService("UserInputService")
+
+local AutoPlay = Control.extend("AutoPlay")
+
+local PAD = 12
+local GAP = 12
+local HEAD = 24
+local LINE = 28
+local ROW_GAP = 6
+local TOOLBAR = 30
+local NOTICE = 20
+local UNIT_ROW = 40
+local STEP_ROW = 48
+local STEPPER = 88
+local OPTIONS = LINE * 2 + ROW_GAP
+local LIST_TOP = PAD + HEAD + 8 + LINE + 8
+local QUEUE_TOP = PAD + HEAD + 6
+local HINT = 44
+-- Around the composer's fields: top padding, then the gap, pinned Add row and bottom padding under them.
+local DOCK_CHROME = PAD + 8 + LINE + PAD
+-- The composer's field scroller is this much larger than its content, so focus outlines are not clipped,
+-- and reaches this far into the pane's right padding, so its scroll bar stays off the fields.
+local INSET = 2
+local GUTTER = 6
+-- The composer never takes the unit list below three rows.
+local LIST_MIN = 3 * (UNIT_ROW + 2)
+local EMPTY = 112
+-- Queue row: where its text starts, and what the ↑ ↓ ⋯ cluster keeps free on the right.
+local TEXT_X = 76
+local ROW_RESERVE = 94
+-- Tall enough for three unit rows above a composer with a variant picker.
+local MIN_PANE = 372
+local STACK_BELOW = 540
+local STACK_DISPLAYED = 420
+local MAX_AMOUNT = 99
+local UNDO_AT = UDim2.new(1, -PAD + 4, 0, PAD - 2)
+-- Queue node: its centre column, and the breathing room the rail leaves above and below each node.
+local NODE_X = 6 + 8 + 11
+local RAIL_GAP = 11 + 3
+
+-- Rarity names games commonly use, to their theme colour. Unknown rarities stay neutral.
+local RARITY = {
+	common = "RarityCommon", uncommon = "RarityUncommon", rare = "RarityRare", epic = "RarityEpic",
+	legendary = "RarityLegendary", mythic = "RarityMythic", mythical = "RarityMythic", secret = "RaritySecret",
+}
+
+local function rarityToken(rarity: string?): string?
+	return if type(rarity) == "string" then RARITY[string.lower((string.gsub(rarity, "%s", "")))] else nil
+end
+
+-- Stepper ends sit on a filled control, so they only show a fill of their own while engaged.
+local STEP_LOOKS = {
+	Idle = { "ControlHover", 1 },
+	Hover = { "ControlHover", 0 },
+	Press = { "ControlPress", 0 },
+	Disabled = { "ControlHover", 1 },
+}
+
+local function motion(animate, name)
+	return if animate then Theme.Motion[name] or 0.2 else nil
+end
+
+local function text(parent, props)
+	props.Parent = parent
+	return Factory.text(props)
+end
+
+local function plural(count, noun)
+	return if count == 1 then `1 {noun}` else `{count} {noun}s`
+end
+
+local function glyphTone(state, lit)
+	return if state == "Disabled" then "TextDisabled" elseif lit or state ~= "Idle" then "TextPrimary" else "TextSecondary"
+end
+
+local function line(parent, name, order, height)
+	return Factory.new("Frame", { Name = name, Size = UDim2.new(1, 0, 0, height or LINE),
+		BackgroundTransparency = 1, LayoutOrder = order, Parent = parent })
+end
+
+-- One renderer for every unit surface: the supplied asset, or a neutral silhouette while missing or loading.
+-- SetRarity(token) washes the plate in the rarity colour and rings it, the way games frame unit art.
+local function thumbnail(parent, size, cleanup)
+	local root = Factory.new("Frame", { Name = "Thumbnail", Size = UDim2.fromOffset(size, size),
+		Parent = parent, Theme = { BackgroundColor3 = "SurfaceActive" },
+	}, { Factory.corner("SM") })
+	local wash = Factory.new("Frame", { Name = "RarityWash", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+		Parent = root, Theme = { BackgroundColor3 = "SurfaceActive" } }, { Factory.corner("SM") })
+	-- Opaque: a translucent stroke doubles up where its rounded corners meet the edges and the corners glow.
+	local ring = Factory.stroke("SurfaceActive")
+	ring.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+	ring.Enabled = false
+	ring.Parent = root
+	local fallback = Icons.create({ Icon = "person", Color = "TextMuted" }, math.round(size * 0.5), {
+		Name = "Fallback", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Parent = root })
+	local image = Factory.new("ImageLabel", { Name = "UnitImage", Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1, Image = "", ScaleType = Enum.ScaleType.Crop, Parent = root,
+	}, { Factory.corner("SM") })
+	local function loaded() fallback.Visible = image.Image == "" or not image.IsLoaded end
+	cleanup:connect(image:GetPropertyChangedSignal("IsLoaded"), loaded)
+	return {
+		Instance = root,
+		Set = function(_, uri) image.Image = uri or ""; loaded() end,
+		SetRarity = function(_, token)
+			ring.Enabled = token ~= nil
+			wash.BackgroundTransparency = if token then 0.84 else 1
+			if token then
+				Theme.bind(ring, { Color = token })
+				Theme.bind(wash, { BackgroundColor3 = token })
+			end
+		end,
+		-- A step that is turned off: the art recedes along with its text.
+		SetDimmed = function(_, dimmed)
+			image.ImageTransparency = if dimmed then 0.55 else 0
+		end,
+	}
+end
+
+-- One line of unit metadata: the rarity in its own colour, then the placement limit, quiet.
+local function metaLine(parent, position, size)
+	return Factory.new("Frame", { Name = "Meta", Position = position, Size = size, BackgroundTransparency = 1,
+		ClipsDescendants = true, Parent = parent }, { Factory.list(4, true) })
+end
+
+-- Refills a metaLine for this unit; returns whether the unit has anything to show there.
+local function fillMeta(frame, unit)
+	for _, child in frame:GetChildren() do
+		if child:IsA("TextLabel") then child:Destroy() end
+	end
+	if unit.Rarity then
+		text(frame, { Name = "Rarity", Text = unit.Rarity, Typography = "Description", Size = UDim2.fromOffset(0, 14),
+			AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None, LayoutOrder = 1,
+			Theme = { TextColor3 = rarityToken(unit.Rarity) or "TextMuted" } })
+	end
+	if unit.MaxPlace then
+		text(frame, { Name = "Limit", Text = if unit.Rarity then `· max {unit.MaxPlace}` else `max {unit.MaxPlace}`,
+			Typography = "Description", Size = UDim2.fromOffset(0, 14), AutomaticSize = Enum.AutomaticSize.X,
+			TextTruncate = Enum.TextTruncate.None, LayoutOrder = 2, Theme = { TextColor3 = "TextMuted" } })
+	end
+	return unit.Rarity ~= nil or unit.MaxPlace ~= nil
+end
+
+local function summary(step)
+	local parts = { if step.Action == "Place" then `Place ×{step.Count}` else `Upgrade → Lv {step.TargetLevel}` }
+	if step.TargetSlot then table.insert(parts, `slot {step.TargetSlot}`) end
+	if step.Delay > 0 then table.insert(parts, `after {step.Delay}s`) end
+	if step.Condition then table.insert(parts, step.Condition) end
+	return table.concat(parts, ", ")
+end
+
+-- The Input control's outline for the editor's own text fields: faint on hover, accent while typing, red while
+-- the value is rejected. Returns a setter for that last state; focusing the field clears it.
+local function outlined(box, field, cleanup)
+	local stroke = Factory.stroke("Border", 1)
+	stroke.Parent = box
+	local hovered, focused, rejected = false, false, false
+	local function paint()
+		Theme.bind(stroke, { Color = if rejected then "Danger" elseif focused then "Accent" else "Border" })
+		Animations.tween(stroke, { Transparency = if rejected or focused then 0.15 elseif hovered then 0.2 else 1 },
+			Theme.Motion.Hover)
+	end
+	cleanup:connect(box.MouseEnter, function() hovered = true; paint() end)
+	cleanup:connect(box.MouseLeave, function() hovered = false; paint() end)
+	cleanup:connect(field.Focused, function() focused, rejected = true, false; paint() end)
+	cleanup:connect(field.FocusLost, function() focused = false; paint() end)
+	return function(invalid)
+		rejected = invalid == true
+		paint()
+	end
+end
+
+-- Place / Upgrade on the shared segmented control, behind the methods the editors already call.
+local function segmented(parent, onChange)
+	local control = { value = "Place" }
+	local inner = Primitives.segmented({ Name = "ActionChoice", Height = LINE, Value = "Place",
+		Options = { { Id = "Place", Label = "Place" }, { Id = "Upgrade", Label = "Upgrade" } },
+		OnChanged = function(value)
+			control.value = value
+			onChange(value)
+		end })
+	local track = inner.Instance
+	track.Size, track.Parent = UDim2.new(1, -STEPPER - ROW_GAP, 0, LINE), parent
+	Factory.new("UISizeConstraint", { MaxSize = Vector2.new(220, math.huge), Parent = track })
+	-- A narrow pane leaves each segment about 55px; the shared 8px insets would truncate "Upgrade" there.
+	for _, child in track:GetChildren() do
+		local padding = child:FindFirstChildOfClass("UIPadding")
+		if padding then padding.PaddingLeft, padding.PaddingRight = UDim.new(0, 2), UDim.new(0, 2) end
+	end
+	control.Instance = track
+	-- Shows a step's action without reporting a change.
+	function control:Set(value)
+		self.value = if value == "Upgrade" then "Upgrade" else "Place"
+		inner.Set(self.value, true)
+	end
+	function control:SetValue(value)
+		inner.Set(if value == "Upgrade" then "Upgrade" else "Place")
+	end
+	function control:GetValue() return self.value end
+	return control
+end
+
+-- − value + ; shows ×n for Place and Lv n for Upgrade, accepts typed digits. The shared stepper only shows a
+-- bare number, so this one stays local and copies its look: each end fades when the range runs out.
+local function stepper(parent, cleanup, onChange)
+	local root = Factory.new("Frame", { Name = "Amount", Size = UDim2.fromOffset(STEPPER, LINE), Parent = parent,
+		Theme = { BackgroundColor3 = "SurfaceActive" } }, { Factory.corner("MD") })
+	local control = { Instance = root, value = 1, max = MAX_AMOUNT, prefix = "×", ends = {} }
+	control.field = Factory.text({ ClassName = "TextBox", Name = "Value", Text = "×1", ClearTextOnFocus = false,
+		Typography = "Section", TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None,
+		Position = UDim2.fromOffset(LINE, 0), Size = UDim2.new(1, -LINE * 2, 1, 0), Parent = root })
+	outlined(root, control.field, cleanup)
+	function control:Set(value)
+		local number = tonumber(value) or tonumber(string.match(tostring(value), "%d+")) or self.value
+		self.value = math.clamp(math.floor(number), 1, self.max)
+		self.field.Text = if self.prefix == "Lv" then `Lv {self.value}` else `×{self.value}`
+		self.ends.Decrease.Interactable, self.ends.Increase.Interactable = self.value > 1, self.value < self.max
+	end
+	function control:SetPrefix(prefix)
+		self.prefix = prefix
+		self:Set(self.value)
+	end
+	local function change(value)
+		local before = control.value
+		control:Set(value)
+		if control.value ~= before and onChange then onChange(control.value) end
+	end
+	for _, spec in { { "Decrease", "minus", -1, 0 }, { "Increase", "plus-small", 1, 1 } } do
+		local button = Factory.button({ Name = spec[1], AnchorPoint = Vector2.new(spec[4], 0), Position = UDim2.fromScale(spec[4], 0),
+			Size = UDim2.fromOffset(LINE, LINE), Parent = root, Theme = { BackgroundColor3 = "ControlHover" } }, { Factory.corner("MD") })
+		local glyph = Icons.create({ Icon = spec[2], Color = "TextSecondary" }, 14, { AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), Parent = button })
+		Interact.fill(button, STEP_LOOKS, cleanup)
+		Interact.watch(button, function(state, animate)
+			Interact.recolor(glyph, { TextColor3 = glyphTone(state) }, if animate then Interact.duration(state) else nil)
+		end, cleanup)
+		control.ends[spec[1]] = button
+		cleanup:connect(button.Activated, function() change(control.value + spec[3]) end)
+	end
+	cleanup:connect(control.field.FocusLost, function() change(control.field.Text) end)
+	control:Set(1)
+	return control
+end
+
+-- Inline labelled text field. Returns the TextBox and the setter for its rejected outline.
+local function chip(parent, cleanup, name, prefix, placeholder, position, size)
+	local box = Factory.new("Frame", { Name = name, Position = position, Size = size, Parent = parent,
+		Theme = { BackgroundColor3 = "SurfaceActive" } }, { Factory.corner("MD") })
+	local inset = 10
+	if prefix then
+		text(box, { Text = prefix, Typography = "Hint", Position = UDim2.fromOffset(10, 0),
+			Size = UDim2.fromOffset(#prefix * 7, LINE), Theme = { TextColor3 = "TextMuted" } })
+		inset = 14 + #prefix * 7
+	end
+	local field = text(box, { ClassName = "TextBox", Name = "Field", Text = "", PlaceholderText = placeholder or "",
+		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.None, ClipsDescendants = true,
+		Position = UDim2.fromOffset(inset, 0), Size = UDim2.new(1, -inset - 8, 1, 0),
+		Theme = { PlaceholderColor3 = "TextMuted" } })
+	return field, outlined(box, field, cleanup)
+end
+
+-- Delay and Slot share a line; Condition gets the full width under them so what is typed is never clipped.
+local function optionFields(parent, cleanup, order)
+	local block = Factory.new("Frame", { Name = "Options", Size = UDim2.new(1, 0, 0, OPTIONS),
+		BackgroundTransparency = 1, LayoutOrder = order, Parent = parent })
+	local fields = { Instance = block }
+	local half = UDim2.new(0.5, -ROW_GAP / 2, 0, LINE)
+	fields.delay, fields.rejectDelay = chip(block, cleanup, "Delay", "Delay", "0", UDim2.new(), half)
+	fields.slot = chip(block, cleanup, "Slot", "Slot", "–", UDim2.new(0.5, ROW_GAP / 2, 0, 0), half)
+	fields.condition = chip(block, cleanup, "Condition", "Condition", "Optional",
+		UDim2.fromOffset(0, LINE + ROW_GAP), UDim2.new(1, 0, 0, LINE))
+	return fields
+end
+
+-- Icon button that stays filled while the panel it opens is showing.
+local function toggleButton(icon, size, cleanup)
+	local button = Factory.button({ Name = icon, Size = UDim2.fromOffset(size, size),
+		Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner("MD") })
+	local glyph = Icons.create({ Icon = icon, Color = "TextSecondary" }, 16, { AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5), Parent = button })
+	local control = { Instance = button, on = false }
+	local current = "Idle"
+	local function paint(animate)
+		local looks = if control.on then Interact.Looks.Control else Interact.Looks.Quiet
+		local look = looks[current] or looks.Idle
+		local duration = if animate then Interact.duration(current) else nil
+		Interact.recolor(button, { BackgroundColor3 = look[1] }, duration)
+		Animations.tween(button, { BackgroundTransparency = look[2] }, duration)
+		Interact.recolor(glyph, { TextColor3 = glyphTone(current, control.on) }, duration)
+	end
+	Interact.watch(button, function(state, animate)
+		current = state
+		paint(animate)
+	end, cleanup)
+	Interact.press(button, 0.94, cleanup)
+	function control:Set(on)
+		self.on = on == true
+		paint(true)
+	end
+	return control
+end
+
+local function readDelay(field)
+	local raw = Util.trim(field.Text)
+	local delay = if raw == "" then 0 else tonumber(raw)
+	assert(delay and delay >= 0 and delay < math.huge, "Delay must be 0 or more seconds")
+	return delay
+end
+
+-- The wrapped action reports whether it ran through, so callers can put things back when it did not.
+function AutoPlay:_action(fn)
+	return function(...)
+		if self.disabled or self.destroyed then return false end
+		self:_notice("")
+		local ok, err = pcall(fn, ...)
+		if not ok then self:_notice(string.gsub(tostring(err), "^.-:%d+: ", ""), "Danger") end
+		return ok
+	end
+end
+
+-- tone: the theme token the message is coloured with ("Danger", "Warning", "Success"); neutral when omitted.
+function AutoPlay:_notice(message, tone)
+	local label = self.message
+	label.Text = message
+	label.Visible = message ~= ""
+	Theme.bind(label, { TextColor3 = tone or "TextSecondary" })
+	self:_placeNotice()
+	if label.Visible and self.ready then
+		label.TextTransparency = 1
+		Animations.tween(label, { TextTransparency = 0 }, Theme.Motion.Fade)
+	end
+end
+
+-- Side by side, the notice shares the toolbar line with the preset controls most notices are about. A stacked
+-- layout is too narrow for that, so there it gets a line of its own under them.
+function AutoPlay:_placeNotice()
+	local message, actions, badge = self.message, self.presetButtons, self.previewBadge
+	local below = self.stacked == true and message.Visible
+	local lift = if below then -NOTICE / 2 else 0
+	self.toolbar.Size = UDim2.new(1, 0, 0, if below then TOOLBAR + NOTICE else TOOLBAR)
+	actions.Position = UDim2.new(1, 0, 0.5, lift)
+	if badge then badge.Position = UDim2.new(0, 0, 0.5, lift) end
+	if below then
+		message.Position, message.Size = UDim2.fromOffset(0, TOOLBAR), UDim2.new(1, 0, 0, NOTICE)
+	else
+		local scale = self.ctx.scale()
+		local left = if badge then math.ceil(badge.AbsoluteSize.X / scale) + 8 else 0
+		local right = math.ceil(actions.AbsoluteSize.X / scale) + 10
+		message.Position, message.Size = UDim2.fromOffset(left, 0), UDim2.new(1, -left - right, 0, TOOLBAR)
+	end
+end
+
+function AutoPlay:_control(class, parent, options, cleanup)
+	options.Searchable = false
+	local control = class.new(self.editCtx, parent, options)
+	;(cleanup or self.cleanup):add(control)
+	return control
+end
+
+function AutoPlay:_variantPicker(parent, order, onChange, cleanup)
+	local picker = self:_control(Dropdown, parent, { Options = {}, Default = "", Width = 160, LayoutOrder = order,
+		Callback = onChange }, cleanup)
+	picker.Instance.AutomaticSize, picker.Instance.Size = Enum.AutomaticSize.None, UDim2.new(1, 0, 0, LINE)
+	picker.widget.AutomaticSize, picker.widget.Size = Enum.AutomaticSize.None, UDim2.fromScale(1, 1)
+	picker.field.Size = UDim2.fromScale(1, 1)
+	return picker
+end
+
+-- When Auto Play is alone in its section, the group surface would wrap both panes; the panes draw their own.
+function AutoPlay:_flattenHost(parent)
+	local node = parent
+	for _ = 1, 4 do
+		node = node and node.Parent
+		if node and node.Name == "Group" and node:IsA("Frame") then
+			local cards = 0
+			for _, child in node:GetChildren() do
+				if child:IsA("GuiObject") then cards += 1 end
+			end
+			if cards ~= 1 then return end
+			local group, alpha = node, node.BackgroundTransparency
+			group.BackgroundTransparency = 1
+			local padding = parent:FindFirstChildOfClass("UIPadding")
+			local saved = if padding then { padding.PaddingTop, padding.PaddingRight, padding.PaddingBottom, padding.PaddingLeft } else nil
+			if padding then
+				padding.PaddingTop, padding.PaddingRight, padding.PaddingBottom, padding.PaddingLeft = UDim.new(), UDim.new(), UDim.new(), UDim.new()
+			end
+			self.cleanup:add(function()
+				group.BackgroundTransparency = alpha
+				if padding then padding.PaddingTop, padding.PaddingRight, padding.PaddingBottom, padding.PaddingLeft = table.unpack(saved) end
+			end)
+			return
+		end
+	end
+end
+
+function AutoPlay.new(ctx, parent, options)
+	options = table.clone(options or {})
+	assert(options.UnitCatalog == nil or type(options.UnitCatalog) == "table", "UnitCatalog must be an array")
+	assert(options.CatalogProvider == nil or type(options.CatalogProvider) == "function", "CatalogProvider must be a function")
+	assert(options.Callback == nil or type(options.Callback) == "function", "Callback must be a function")
+	local catalog = Catalog.new(options.UnitCatalog or {})
+	local default = Steps.normalizeState({ Steps = options.Default or {}, Presets = {} })
+	local self = setmetatable(Control.new(ctx, parent, { LayoutOrder = options.LayoutOrder }, true), AutoPlay)
+	self.options, self.catalog = options, catalog
+	self.rows, self.unitRows = {}, {}
+	self.Instance.Name = options.Id or "AutoPlay"
+	self.Instance:SetAttribute("NoWindowDrag", true)
+	self.widget:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 10)
+	self.editCtx = setmetatable({ store = Store.new() }, { __index = ctx })
+	self.catalogCleanup = self.cleanup:add(Cleanup.new())
+	self.queueCleanup = self.cleanup:add(Cleanup.new())
+	self.id = ctx.store:define(options.Id, default, Steps.normalizeState)
+	local value = ctx.store:get(self.id)
+	self.steps, self.presets = Steps.new(value.Steps), value.Presets
+	self.cleanup:add(function() ctx.store:remove(self.id) end)
+	self.cleanup:add(function()
+		if self.menu then self.menu.close() end
+		if self.savePopup then self.savePopup.close() end
+		if self.confirmPopup then self.confirmPopup.close() end
+		if self.stopSpin then self.stopSpin() end
+	end)
+	self:_flattenHost(parent)
+	self:_buildToolbar()
+
+	-- Touch screens have no hover, so the per-row reorder buttons stay on show there.
+	self.touchOnly = UserInputService.TouchEnabled == true and UserInputService.MouseEnabled ~= true
+	-- The open step's fill: frosted on glass panes, solid otherwise.
+	self.activeAlpha = if ctx.glass == true then Theme.Glass.Selection else 0
+	self.panels = Factory.new("Frame", { Name = "Panels", Size = UDim2.new(1, 0, 0, MIN_PANE),
+		BackgroundTransparency = 1, LayoutOrder = 2, Parent = self.widget })
+	for _, name in { "UnitLibrary", "ExecutionQueue" } do
+		self[if name == "UnitLibrary" then "left" else "right"] = Primitives.panel({ Name = name,
+			Size = UDim2.fromOffset(200, MIN_PANE), ClipsDescendants = true, Parent = self.panels }, ctx.glass == true)
+	end
+	self:_buildLibrary()
+	self:_buildDock()
+	self:_buildQueue()
+
+	local node = self.Instance.Parent
+	while node and not node:IsA("ScrollingFrame") do node = node.Parent end
+	self.viewport = node
+	if node then
+		self.cleanup:connect(node:GetPropertyChangedSignal("AbsoluteWindowSize"), function() self:_fit(false) end)
+	end
+	self.cleanup:connect(self.panels:GetPropertyChangedSignal("AbsoluteSize"), function()
+		if self.panels.AbsoluteSize.X ~= self.lastWidth then self:_fit(false) end
+	end)
+	self.cleanup:add(ctx.store:observe(self.id, function(state)
+		self.presets = state.Presets
+		if not self.publishing then self.steps:SetSteps(state.Steps) end
+		self:_renderQueue()
+		self:_renderPresets()
+		if not self.publishing then self:_selectStep(self.selectedStep) end
+	end))
+	if options.CatalogProvider then self:_setLoading(true) end
+	self:_renderCatalog()
+	self:_renderQueue()
+	self:_renderPresets()
+	self:_fit(false)
+	self.ready = true
+	self:register("auto play unit placement queue")
+	if options.CatalogProvider then
+		task.spawn(function()
+			local ok, records = pcall(options.CatalogProvider)
+			if self.destroyed then return end
+			if ok then ok, records = pcall(self.SetCatalog, self, records) end
+			if not ok then
+				warn(`[MacUI Auto Play] catalog provider failed: {records}`)
+				self:_setLoading(false, true)
+				self:_filterCatalog()
+				self:_notice("Units could not be loaded.", "Danger")
+			end
+		end)
+	end
+	return self
+end
+
+function AutoPlay:_buildToolbar()
+	local bar = Factory.new("Frame", { Name = "Presets", Size = UDim2.new(1, 0, 0, TOOLBAR),
+		BackgroundTransparency = 1, LayoutOrder = 1, Parent = self.widget })
+	self.toolbar = bar
+	if self.options.Preview then
+		local badge = Display.badge("Preview", "Accent")
+		badge.AnchorPoint, badge.Position, badge.Parent = Vector2.new(0, 0.5), UDim2.fromScale(0, 0.5), bar
+		self.previewBadge = badge
+		self.cleanup:add(Display.tooltip(self.ctx.popups, badge, "Sample units and steps. Nothing runs in game."))
+	end
+	local actions = Factory.new("Frame", { Name = "Actions", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5),
+		Size = UDim2.fromOffset(0, 28), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1, Parent = bar,
+	}, { Factory.list(6, true) })
+	self.presetButtons = actions
+	self.preset = self:_control(Dropdown, actions, { Options = {}, Default = "", Width = 150, LayoutOrder = 1,
+		Callback = function(name) self:_presetChosen(name) end })
+	self.preset.Instance.AutomaticSize, self.preset.Instance.Size = Enum.AutomaticSize.None, UDim2.fromOffset(150, LINE)
+	self.save = Button.make({ Text = "Save", LayoutOrder = 2 })
+	self.save.Parent = actions
+	self.cleanup:connect(self.save.Activated, self:_action(function() self:_save() end))
+	self.presetMenu = Display.iconButton("three-dots-horizontal", LINE)
+	self.presetMenu.Name, self.presetMenu.LayoutOrder, self.presetMenu.Parent = "PresetMenu", 3, actions
+	self.cleanup:connect(self.presetMenu.Activated, function()
+		local name = self.preset:GetValue()
+		self:_menu(self.presetMenu, {
+			-- Choosing a preset already loads it; this puts the saved version back after edits.
+			{ Name = "Load", Text = "Reload preset", Disabled = not self.presets[name], Callback = function() self:_loadPreset(name) end },
+			{ Name = "SaveAs", Text = "Save as new preset", Callback = function() self:_saveAs() end },
+			{ Divider = true },
+			{ Name = "Reset", Text = "Clear queue", Danger = true, Callback = function() self:_clearQueue() end },
+		})
+	end)
+	self.message = text(bar, { Name = "Notice", Typography = "Description", TextXAlignment = Enum.TextXAlignment.Right,
+		Size = UDim2.new(1, 0, 0, TOOLBAR), Visible = false, Theme = { TextColor3 = "TextSecondary" } })
+end
+
+function AutoPlay:_buildLibrary()
+	local left = self.left
+	-- Title and count read as one heading, the same way the queue's does.
+	local titles = Factory.new("Frame", { Position = UDim2.fromOffset(PAD, PAD), Size = UDim2.new(1, -PAD * 2, 0, HEAD),
+		BackgroundTransparency = 1, Parent = left }, { Factory.list(8, true) })
+	text(titles, { Text = "Units", Typography = "Feature", Size = UDim2.fromOffset(0, HEAD), AutomaticSize = Enum.AutomaticSize.X,
+		TextTruncate = Enum.TextTruncate.None, LayoutOrder = 1 })
+	self.libraryCount = text(titles, { Typography = "Description", Size = UDim2.fromOffset(0, HEAD),
+		AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None, LayoutOrder = 2,
+		Theme = { TextColor3 = "TextMuted" } })
+	local search = Primitives.search({ Name = "Search", Placeholder = "Search units", Height = LINE })
+	search.Instance.Position, search.Instance.Size = UDim2.fromOffset(PAD, PAD + HEAD + 8), UDim2.new(1, -PAD * 2, 0, LINE)
+	search.Instance.Parent = left
+	self.search = search.Box
+	self.cleanup:connect(self.search:GetPropertyChangedSignal("Text"), function() self:_filterCatalog() end)
+	self.cleanup:connect(self.search.FocusLost, self:_action(function(enter)
+		local first = self.visibleList and self.visibleList[1]
+		if enter and first then self:_selectUnit(first.UnitId) end
+	end))
+	self.library = Factory.new("ScrollingFrame", { Name = "Units", Position = UDim2.fromOffset(6, LIST_TOP),
+		Size = UDim2.new(1, -12, 0, UNIT_ROW), BackgroundTransparency = 1, CanvasSize = UDim2.new(),
+		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3, Parent = left,
+		Theme = { ScrollBarImageColor3 = "Border" } })
+	local glass = self.ctx.glass == true
+	self.pill = Factory.new("Frame", { Name = "Selection", Size = UDim2.new(1, -6, 0, UNIT_ROW), Visible = false,
+		BackgroundTransparency = if glass then Theme.Glass.Selection else 0,
+		Parent = self.library, Theme = { BackgroundColor3 = "SurfaceActive" } }, { Factory.corner("MD") })
+	if glass then
+		-- The sidebar's selection look: a frosted pill and its rim, kept inside since the scrolling list clips.
+		local rim = Factory.rim()
+		rim.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+		rim.Parent = self.pill
+	else
+		-- A solid pill has no rim, so an accent marker says which unit is chosen.
+		Factory.new("Frame", { Name = "Marker", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
+			Size = UDim2.fromOffset(3, 16), Parent = self.pill, Theme = { BackgroundColor3 = "Accent" } }, { Factory.round() })
+	end
+	-- One placeholder for "nothing to list": its title and hint say whether that is an empty inventory, a search
+	-- with no hits or a failed load. catalogEmpty stays the title label.
+	local empty = Display.empty({ Icon = "person", Title = "No units available.",
+		Hint = "Units you own in the game will show up here.", Height = EMPTY })
+	empty.Name, empty.Size, empty.Visible, empty.Parent = "CatalogEmpty", UDim2.new(1, -6, 0, EMPTY), false, self.library
+	self.catalogState = empty
+	self.catalogEmpty, self.catalogHint = empty:FindFirstChild("Title"), empty:FindFirstChild("Hint")
+	self.catalogBusy = Factory.new("Frame", { Name = "CatalogLoading", Size = UDim2.new(1, -6, 0, EMPTY),
+		BackgroundTransparency = 1, Visible = false, Parent = self.library,
+	}, { Factory.list(8, true, { HorizontalAlignment = Enum.HorizontalAlignment.Center }) })
+	self.spinner = Icons.create({ Icon = "arrow-spin-clockwise", Color = "TextMuted" }, 16, { LayoutOrder = 1, Parent = self.catalogBusy })
+	text(self.catalogBusy, { Text = "Loading units…", Typography = "Description", Size = UDim2.fromOffset(0, 18),
+		AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None, LayoutOrder = 2,
+		Theme = { TextColor3 = "TextMuted" } })
+end
+
+-- A catalog that is still on its way is not an empty one: the list shows a spinner until it lands or fails.
+function AutoPlay:_setLoading(loading, failed)
+	self.loading, self.catalogFailed = loading, failed == true
+	if self.stopSpin then
+		self.stopSpin()
+		self.stopSpin = nil
+	end
+	if loading and not Animations.reducedMotion then self.stopSpin = Animations.spin(self.spinner) end
+end
+
+-- Docked add-step editor pinned to the bottom of the library pane.
+function AutoPlay:_buildDock()
+	local dock = Factory.new("Frame", { Name = "UnitEditor", AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+		Size = UDim2.new(1, 0, 0, HINT), BackgroundTransparency = 1, ClipsDescendants = true, Parent = self.left })
+	Factory.new("Frame", { Name = "Divider", Position = UDim2.fromOffset(PAD, 0), Size = UDim2.new(1, -PAD * 2, 0, 1),
+		BackgroundTransparency = 0.45, Parent = dock, Theme = { BackgroundColor3 = "Border" } })
+	self.editorHint = text(dock, { Text = "Pick a unit to add it to the queue.", Typography = "Description",
+		Position = UDim2.fromOffset(PAD, 0), Size = UDim2.new(1, -PAD * 2, 0, HINT), Theme = { TextColor3 = "TextMuted" } })
+	-- The fields scroll when the pane is too short for all of them; the Add row stays pinned under them.
+	local body = Factory.new("ScrollingFrame", { Name = "Body", Position = UDim2.fromOffset(PAD - INSET, PAD - INSET),
+		Size = UDim2.new(1, -PAD * 2 + INSET + GUTTER, 1, -DOCK_CHROME + INSET * 2), BackgroundTransparency = 1,
+		CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
+		Visible = false, Parent = dock, Theme = { ScrollBarImageColor3 = "Border" },
+	}, { Factory.list(ROW_GAP), Factory.padding(INSET, GUTTER, INSET, INSET) })
+	local submit = Factory.new("Frame", { Name = "StepActions", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, PAD, 1, -PAD),
+		Size = UDim2.new(1, -PAD * 2, 0, LINE), BackgroundTransparency = 1, Visible = false, Parent = dock })
+	local composer = { root = dock, body = body, actions = submit, overflow = 0 }
+
+	local head = line(body, "Selected", 1)
+	composer.icon = thumbnail(head, LINE, self.cleanup)
+	composer.name = text(head, { Typography = "Section", Position = UDim2.fromOffset(38, -1), Size = UDim2.new(1, -38, 0, 16) })
+	-- Same rarity line as the list, so the unit reads the same in both places.
+	composer.metadata = metaLine(head, UDim2.fromOffset(38, 15), UDim2.new(1, -38, 0, 14))
+
+	local controls = line(body, "ActionRow", 2)
+	composer.action = segmented(controls, function(action)
+		composer.amount:SetPrefix(if action == "Place" then "×" else "Lv")
+	end)
+	composer.amount = stepper(controls, self.cleanup)
+	composer.amount.Instance.AnchorPoint, composer.amount.Instance.Position = Vector2.new(1, 0), UDim2.fromScale(1, 0)
+
+	composer.variantRow = line(body, "VariantRow", 3)
+	composer.variant = self:_variantPicker(composer.variantRow, 1, function(variant)
+		if composer.unitId then composer.icon:Set(self.catalog:Image(composer.unitId, variant)) end
+	end)
+
+	local options = optionFields(body, self.cleanup, 4)
+	options.Instance.Visible = false
+	composer.optionsRow = options.Instance
+	composer.delay, composer.slot, composer.condition = options.delay, options.slot, options.condition
+	composer.rejectDelay = options.rejectDelay
+
+	local more = toggleButton("three-sliders-horizontal", LINE, self.cleanup)
+	more.Instance.Name, more.Instance.Parent = "MoreOptions", submit
+	composer.more, composer.moreToggle = more.Instance, more
+	composer.pending = Factory.new("Frame", { Name = "Pending", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -3, 0, 3),
+		Size = UDim2.fromOffset(6, 6), Visible = false, Parent = more.Instance, Theme = { BackgroundColor3 = "Accent" } },
+		{ Factory.round() })
+	self.cleanup:add(Display.tooltip(self.ctx.popups, composer.more, "Delay, slot and condition"))
+	self.cleanup:connect(composer.more.Activated, function()
+		self:_showOptions(not composer.optionsRow.Visible)
+	end)
+	local add, addLabel = Button.make({ Text = "Add to queue", Variant = "Primary" })
+	add.AutomaticSize, add.Position, add.Size, add.Parent = Enum.AutomaticSize.None, UDim2.fromOffset(LINE + ROW_GAP, 0),
+		UDim2.new(1, -LINE - ROW_GAP, 0, LINE), submit
+	composer.add = add
+	self.cleanup:connect(add.Activated, self:_action(function()
+		if not pcall(readDelay, composer.delay) then
+			-- Point at the field that is about to be rejected, even when the options are folded away.
+			if not composer.optionsRow.Visible then self:_showOptions(true) end
+			composer.rejectDelay(true)
+		end
+		self:AddStep(self:_composerFields(composer))
+		addLabel.Text = "Added"
+		task.delay(0.9, function() if addLabel.Parent then addLabel.Text = "Add to queue" end end)
+	end))
+	self.addComposer = composer
+end
+
+function AutoPlay:_showOptions(visible)
+	local composer = self.addComposer
+	composer.optionsRow.Visible = visible
+	composer.moreToggle:Set(visible)
+	-- Folded options still apply to the next step, so the toggle says when they hold something.
+	composer.pending.Visible = not visible
+		and (composer.delay.Text ~= "" or composer.slot.Text ~= "" or composer.condition.Text ~= "")
+	self:_fit(true)
+	if visible then
+		-- A capped composer scrolls: bring the fields that just appeared into view.
+		Animations.tween(composer.body, { CanvasPosition = Vector2.new(0, composer.overflow) }, Theme.Motion.Expand)
+	end
+end
+
+function AutoPlay:_composerFields(composer)
+	composer.amount:Set(composer.amount.field.Text)
+	local place = composer.action.value == "Place"
+	return { UnitId = composer.unitId, VariantId = composer.variant:GetValue(), Action = composer.action.value,
+		Count = if place then composer.amount.value else nil, TargetLevel = if place then nil else composer.amount.value,
+		Delay = readDelay(composer.delay), TargetSlot = Util.trim(composer.slot.Text),
+		Condition = Util.trim(composer.condition.Text), Enabled = true }
+end
+
+function AutoPlay:_buildQueue()
+	local right = self.right
+	local titles = Factory.new("Frame", { Position = UDim2.fromOffset(PAD, PAD), Size = UDim2.new(1, -PAD * 2 - 70, 0, HEAD),
+		BackgroundTransparency = 1, Parent = right }, { Factory.list(8, true) })
+	self.queueTitle = text(titles, { Text = "Queue", Typography = "Feature", Size = UDim2.fromOffset(0, HEAD),
+		AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None, LayoutOrder = 1 })
+	self.queueCount = text(titles, { Typography = "Description", Size = UDim2.fromOffset(0, HEAD),
+		AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None, LayoutOrder = 2,
+		Theme = { TextColor3 = "TextMuted" } })
+	self.undo, self.undoLabel = Button.make({ Text = "Undo", Variant = "Ghost" })
+	self.undo.AnchorPoint, self.undo.Position, self.undo.Visible, self.undo.Parent = Vector2.new(1, 0), UNDO_AT, false, right
+	self.undoShown = false
+	self.cleanup:connect(self.undo.Activated, self:_action(function() self:Undo() end))
+	self.queue = Factory.new("ScrollingFrame", { Name = "Steps", Position = UDim2.fromOffset(0, QUEUE_TOP),
+		Size = UDim2.new(1, 0, 0, STEP_ROW), BackgroundTransparency = 1, CanvasSize = UDim2.new(),
+		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3, Parent = right,
+		Theme = { ScrollBarImageColor3 = "Border" } })
+	-- The timeline is drawn between nodes, one segment per gap, so translucent nodes never show a line through them.
+	self.rail = Factory.new("Frame", { Name = "Rail", Size = UDim2.fromScale(1, 0), BackgroundTransparency = 1,
+		ZIndex = 0, Parent = self.queue })
+	self.railSegments = {}
+	self.queueEmpty = Display.empty({ Icon = "list-bulleted", Title = "No steps yet",
+		Hint = "Pick a unit, then add it to the queue." })
+	self.queueEmpty.Name, self.queueEmpty.Position = "QueueEmpty", UDim2.fromOffset(0, QUEUE_TOP)
+	self.queueEmpty.Size, self.queueEmpty.Parent = UDim2.new(1, 0, 1, -QUEUE_TOP - PAD), right
+end
+
+-- Undo exists only after a removal, so it eases in and out instead of popping.
+function AutoPlay:_showUndo(visible, animate)
+	if visible == self.undoShown then return end
+	self.undoShown = visible
+	local duration = motion(animate, "Fade")
+	if visible then
+		self.undo.Visible = true
+		if animate then
+			self.undo.Position = UDim2.new(1, -PAD + 12, 0, PAD - 2)
+			self.undoLabel.TextTransparency = 1
+		end
+		Animations.tween(self.undo, { Position = UNDO_AT }, duration)
+		Animations.tween(self.undoLabel, { TextTransparency = 0 }, duration)
+	else
+		local tween = Animations.tween(self.undoLabel, { TextTransparency = 1 }, duration)
+		local function hide()
+			if not self.undoShown then self.undo.Visible = false end
+		end
+		if tween then tween.Completed:Once(hide) else hide() end
+	end
+end
+
+function AutoPlay:_fieldsHeight(): number
+	local composer = self.addComposer
+	local height = LINE + ROW_GAP + LINE
+	if composer.variantRow.Visible then height += ROW_GAP + LINE end
+	if composer.optionsRow.Visible then height += ROW_GAP + OPTIONS end
+	return height
+end
+
+-- What the composer wants; _fit caps it so the unit list keeps its rows.
+function AutoPlay:_dockHeight(): number
+	return if self.addComposer.unitId then self:_fieldsHeight() + DOCK_CHROME else HINT
+end
+
+-- Add mode keeps the chosen action and amount between units; edit mode loads the step.
+function AutoPlay:_showComposer(composer, unitId)
+	local unit = self.catalog:Get(unitId)
+	local changed = composer.unitId ~= (if unit then unitId else nil)
+	composer.unitId = if unit then unitId else nil
+	composer.body.Visible = unit ~= nil
+	composer.actions.Visible = unit ~= nil
+	self.editorHint.Visible = unit == nil
+	if unit then
+		composer.name.Text = unit.Name
+		composer.metadata.Visible = fillMeta(composer.metadata, unit)
+		composer.name.Position = UDim2.fromOffset(38, if composer.metadata.Visible then -1 else 6)
+		local variants = { { Value = "", Label = "Base" } }
+		for _, variant in unit.Variants do table.insert(variants, { Value = variant.VariantId, Label = variant.Name }) end
+		composer.variant:SetOptions(variants)
+		composer.variant:SetValue("")
+		composer.variantRow.Visible = #unit.Variants > 0
+		composer.icon:Set(self.catalog:Image(unitId, ""))
+		composer.icon:SetRarity(rarityToken(unit.Rarity))
+		if changed and self.ready then
+			local labels = { composer.name }
+			for _, child in composer.metadata:GetChildren() do
+				if child:IsA("TextLabel") then table.insert(labels, child) end
+			end
+			for _, label in labels do
+				label.TextTransparency = 1
+				Animations.tween(label, { TextTransparency = 0 }, Theme.Motion.Page)
+			end
+		end
+	end
+	self:_fit(self.ready and changed)
+end
+
+function AutoPlay:_selectUnit(unitId)
+	self.selectedUnit = unitId
+	self:_showComposer(self.addComposer, unitId)
+	self:_paintSelection(true)
+end
+
+-- A queue row is filled while its editor is open, and answers the pointer otherwise.
+function AutoPlay:_paintRow(row, animate)
+	local active = row.id == self.selectedStep
+	if not row.flashing then
+		Theme.bind(row.root, { BackgroundColor3 = "SurfaceHover" })
+		Animations.tween(row.root, {
+			BackgroundTransparency = if active then self.activeAlpha or 0 elseif row.state == "Press" then 0.15
+				elseif row.state == "Hover" then 0.45 else 1,
+		}, motion(animate, if row.state == "Press" then "Press" else "Hover"))
+	end
+	if row.active ~= active then
+		row.active = active
+		local duration = motion(animate, "Select")
+		Interact.recolor(row.tint, { BackgroundColor3 = if active then "Accent" else "TextPrimary" }, duration)
+		Animations.tween(row.tint, { BackgroundTransparency = if active then 0 else 0.9 }, duration)
+		Interact.recolor(row.order, { TextColor3 = if active then "OnAccent" else "TextSecondary" }, duration)
+	end
+	self:_paintReorder(row)
+end
+
+-- Only one row counts as hovered: rows move under a still pointer while reordering, and a missed MouseLeave
+-- must not leave controls on show elsewhere.
+function AutoPlay:_hoverRow(row)
+	local previous = self.hoveredRow
+	self.hoveredRow = row
+	if previous and previous ~= row and self.rows[previous.id] == previous then self:_paintReorder(previous) end
+	if row then self:_paintReorder(row) end
+end
+
+-- ↑ ↓ appear on the row under the pointer or open in the editor, so the list is not a column of arrows.
+function AutoPlay:_paintReorder(row)
+	-- The row's first paint runs while it is being built, before its buttons exist.
+	if not row.up then return end
+	local show = self.touchOnly or row.id == self.selectedStep or self.hoveredRow == row
+	row.up.Visible, row.down.Visible = show, show
+end
+
+-- The sliding pill marks the selected unit, so only the other rows answer the pointer with a fill.
+function AutoPlay:_paintUnit(tile, animate)
+	local alpha = 1
+	if tile.id ~= self.selectedUnit then
+		alpha = if tile.state == "Press" then 0.1 elseif tile.state == "Hover" then 0.45 else 1
+	end
+	Animations.tween(tile.select, { BackgroundTransparency = alpha }, motion(animate, if tile.state == "Press" then "Press" else "Hover"))
+end
+
+function AutoPlay:_paintSelection(animate)
+	for _, row in self.rows do self:_paintRow(row, animate) end
+	for _, tile in self.unitRows do self:_paintUnit(tile, animate) end
+	self:_placePill(animate)
+end
+
+function AutoPlay:_placePill(animate)
+	local tile = self.unitRows[self.selectedUnit]
+	local visible = tile ~= nil and tile.select.Visible
+	if visible then
+		local goal = UDim2.fromOffset(0, tile.y)
+		Animations.tween(self.pill, { Position = goal }, if self.pill.Visible then motion(animate, "Select") else nil)
+	end
+	self.pill.Visible = visible
+end
+
+-- items: Primitives.menu rows. Their callbacks run as actions, so a failure shows up as a notice.
+function AutoPlay:_menu(anchor, items)
+	if self.menu then self.menu.close() return end
+	for _, item in items do
+		if item.Callback then item.Callback = self:_action(item.Callback) end
+	end
+	self.menu = Primitives.menu(self.ctx.popups, anchor, items, { Name = "AutoPlayMenu", Width = 184,
+		OnClose = function() self.menu = nil end })
+end
+
+-- The hub window when there is one, so a confirmation dims it the way the window's own dialogs do.
+function AutoPlay:_host()
+	local window, outermost
+	local node = self.Instance.Parent
+	while node do
+		if node:IsA("GuiObject") then
+			outermost = node
+			if node.Name == "Window" then window = node end
+		end
+		node = node.Parent
+	end
+	return window or outermost, window ~= nil
+end
+
+-- Loading a preset or clearing replaces every step and drops Undo, so a queue with steps in it asks first.
+-- declined runs when the user backs out or the replacement fails.
+function AutoPlay:_replaceQueue(title, detail, confirmText, apply, declined)
+	local run = self:_action(apply)
+	local function decline()
+		if declined and not self.destroyed then declined() end
+	end
+	local function confirm()
+		if not run() then decline() end
+	end
+	if #self.steps.records == 0 then
+		confirm()
+		return
+	end
+	local within, isWindow = self:_host()
+	-- Loaded on first use: nothing else here needs a dialog.
+	local Dialog = require(Components.Parent.Overlays.Dialog)
+	self.confirmPopup = Dialog.confirm(self.ctx.popups, within, { Title = title, Content = detail, ConfirmText = confirmText,
+		Destructive = true, WindowLocal = isWindow, OnConfirm = confirm, OnCancel = decline })
+end
+
+function AutoPlay:_loadPreset(name, declined)
+	assert(self.presets[name], "Choose a saved preset")
+	self:_replaceQueue(`Load "{name}"?`,
+		`This replaces the {plural(#self.steps.records, "step")} in the queue and can't be undone.`, "Load preset", function()
+			self:LoadPreset(name)
+			self:_notice(`Loaded "{name}".`, "Success")
+		end, declined)
+end
+
+function AutoPlay:_clearQueue()
+	self:_replaceQueue("Clear the queue?",
+		`This removes {plural(#self.steps.records, "step")} from the queue and can't be undone.`, "Clear queue", function()
+			self:SetSteps({})
+		end)
+end
+
+-- Picking a preset loads it. The dropdown already shows the pick, so backing out puts the previous one back.
+function AutoPlay:_presetChosen(name)
+	if self.presetSync then return end
+	self.preset:Close()
+	local previous = self.activePreset
+	local function restore() self:_showPreset(previous) end
+	if type(name) ~= "string" or not self.presets[name] then
+		restore()
+		return
+	end
+	self:_loadPreset(name, restore)
+end
+
+-- Shows the preset in use without that counting as a pick in the dropdown.
+function AutoPlay:_showPreset(name)
+	self.activePreset = if name ~= nil and self.presets[name] then name else nil
+	self.presetSync = true
+	self.preset:SetValue(self.activePreset or "")
+	self.presetSync = false
+	self:_presetLabel()
+end
+
+function AutoPlay:_save()
+	local name = self.preset:GetValue()
+	if name == nil or name == "" then
+		self:_saveAs()
+		return
+	end
+	self:SavePreset(name)
+	self:_savedNotice(name)
+end
+
+-- Without a store that persists, a saved preset only lasts until the hub closes: say so, as a caution.
+function AutoPlay:_savedNotice(name)
+	local adapter = self.ctx.store.adapter
+	if adapter and adapter.Save then
+		self:_notice(`Saved "{name}".`, "Success")
+	else
+		self:_notice(`Saved "{name}" for this session.`, "Warning")
+	end
+end
+
+function AutoPlay:_saveAs()
+	if self.savePopup then self.savePopup.close() end
+	local cleanup = Cleanup.new()
+	local box = PopupManager.surface(240, { Name = "SavePreset" })
+	Factory.padding(10).Parent = box
+	Factory.list(8).Parent = box
+	text(box, { Text = "Preset name", Typography = "Hint", Size = UDim2.new(1, 0, 0, 16), LayoutOrder = 1,
+		Theme = { TextColor3 = "TextMuted" } })
+	local count = 0
+	for _ in self.presets do count += 1 end
+	local input = text(box, { ClassName = "TextBox", Name = "Name", Text = if count == 0 then "Default" else `Preset {count + 1}`,
+		ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.None, Size = UDim2.new(1, 0, 0, LINE), LayoutOrder = 2,
+		BackgroundTransparency = 0, Theme = { BackgroundColor3 = "SurfaceActive" } })
+	Factory.corner("MD").Parent = input
+	Factory.padding(0, 10).Parent = input
+	local reject = outlined(input, input, cleanup)
+	-- Said under the field it is about: the toolbar notice would sit behind this popup.
+	local problem = text(box, { Text = "Enter a preset name", Typography = "Description", Size = UDim2.new(1, 0, 0, 16),
+		LayoutOrder = 3, Visible = false, Theme = { TextColor3 = "Danger" } })
+	local actions = Factory.new("Frame", { Size = UDim2.new(1, 0, 0, LINE), BackgroundTransparency = 1, LayoutOrder = 4, Parent = box },
+		{ Factory.list(6, true, { HorizontalAlignment = Enum.HorizontalAlignment.Right }) })
+	local save = Button.make({ Text = "Save preset", Variant = "Primary" })
+	save.Parent = actions
+	local function submit()
+		local name = Util.trim(input.Text)
+		problem.Visible = name == ""
+		reject(name == "")
+		if name == "" then return end
+		self:_action(function()
+			self:SavePreset(name)
+			if self.savePopup then self.savePopup.close() end
+			self:_savedNotice(name)
+		end)()
+	end
+	cleanup:connect(save.Activated, submit)
+	cleanup:connect(input.FocusLost, function(enter) if enter then submit() end end)
+	self.savePopup = self.ctx.popups:open({ content = box, anchor = self.presetButtons, align = "right",
+		onClose = function()
+			self.savePopup = nil
+			cleanup:clean()
+		end })
+	task.defer(function() if input.Parent and input.CaptureFocus then input:CaptureFocus() end end)
+end
+
+function AutoPlay:_presetLabel()
+	local value = self.preset:GetValue()
+	if value == nil or value == "" then
+		self.preset.valueLabel.Text = if next(self.presets) then "Choose preset" else "No presets"
+		Theme.bind(self.preset.valueLabel, { TextColor3 = "TextMuted" })
+	end
+end
+
+function AutoPlay:_renderCatalog()
+	self.catalogCleanup:clean()
+	table.clear(self.unitRows)
+	for _, unit in self.catalog.units do
+		local cleanup = self.catalogCleanup:add(Cleanup.new())
+		local select = cleanup:add(Factory.button({ Name = unit.UnitId, Size = UDim2.new(1, -6, 0, UNIT_ROW),
+			Parent = self.library, Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner("MD") }))
+		local icon = thumbnail(select, LINE, cleanup)
+		icon.Instance.Position = UDim2.fromOffset(10, (UNIT_ROW - LINE) // 2)
+		icon:Set(self.catalog:Image(unit.UnitId))
+		icon:SetRarity(rarityToken(unit.Rarity))
+		local meta = metaLine(select, UDim2.fromOffset(48, 21), UDim2.new(1, -56, 0, 14))
+		local hasMeta = fillMeta(meta, unit)
+		meta.Visible = hasMeta
+		text(select, { Text = unit.Name, Typography = "Section", Position = UDim2.fromOffset(48, if hasMeta then 4 else 11),
+			Size = UDim2.new(1, -56, 0, 17) })
+		local tile = { id = unit.UnitId, select = select, icon = icon, y = 0, state = "Idle" }
+		cleanup:connect(select.Activated, self:_action(function() self:_selectUnit(unit.UnitId) end))
+		Interact.watch(select, function(state, animate)
+			tile.state = state
+			self:_paintUnit(tile, animate)
+		end, cleanup)
+		self.unitRows[unit.UnitId] = tile
+	end
+	self:_filterCatalog()
+end
+
+function AutoPlay:_filterCatalog()
+	if not self.search then return end
+	local matches = self.catalog:Search(self.search.Text)
+	self.visibleList = matches
+	for _, tile in self.unitRows do tile.select.Visible = false end
+	for index, unit in matches do
+		local tile = self.unitRows[unit.UnitId]
+		tile.y = (index - 1) * (UNIT_ROW + 2)
+		tile.select.Visible = true
+		Animations.tween(tile.select, { Position = UDim2.fromOffset(0, tile.y) }, motion(self.ready, "Select"))
+	end
+	self.visibleUnits = #matches
+	self.library.CanvasSize = UDim2.fromOffset(0, if #matches == 0 then EMPTY else #matches * (UNIT_ROW + 2) - 2)
+	local total = #self.catalog.units
+	local busy = self.loading == true and total == 0
+	local failed = self.catalogFailed == true and total == 0
+	self.libraryCount.Text = if busy then "" else plural(total, "unit")
+	self.catalogBusy.Visible = busy
+	self.catalogState.Visible = #matches == 0 and not busy
+	self.catalogEmpty.Text = if failed then "Units could not be loaded." elseif total == 0 then "No units available." else "No matching units."
+	self.catalogHint.Text = if failed then "Restart the hub to try again."
+		elseif total == 0 then "Units you own in the game will show up here."
+		else "Try another name or rarity."
+	Theme.bind(self.catalogEmpty, { TextColor3 = if failed then "Danger" else "TextSecondary" })
+	self:_paintSelection(self.ready)
+	self:_fit(false)
+end
+
+function AutoPlay:_queueRow(id)
+	local cleanup = self.queueCleanup:add(Cleanup.new())
+	local root = cleanup:add(Factory.new("Frame", { Name = id, Size = UDim2.new(1, -12, 0, STEP_ROW), Position = UDim2.fromOffset(6, 0),
+		BackgroundTransparency = 1, ClipsDescendants = true, Parent = self.queue,
+		Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner("MD") }))
+	local select = Factory.button({ Name = "SelectStep", Size = UDim2.new(1, 0, 0, STEP_ROW), Parent = root })
+	-- Same rank bead as PrioritySelector: a faint tint of the text colour, solid accent while its editor is open.
+	-- The rail stops short of it (see _layoutRail), so the bead can stay translucent on glass.
+	local node = Factory.new("Frame", { Name = "Node", Position = UDim2.fromOffset(8, (STEP_ROW - 22) // 2),
+		Size = UDim2.fromOffset(22, 22), BackgroundTransparency = 1, Parent = select })
+	local tint = Factory.new("Frame", { Name = "Tint", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.9,
+		Parent = node, Theme = { BackgroundColor3 = "TextPrimary" } }, { Factory.round() })
+	local order = text(node, { Typography = "SectionHeader", TextXAlignment = Enum.TextXAlignment.Center, Size = UDim2.fromScale(1, 1),
+		TextTruncate = Enum.TextTruncate.None, Theme = { TextColor3 = "TextSecondary" } })
+	local icon = thumbnail(select, 30, cleanup)
+	icon.Instance.Position = UDim2.fromOffset(38, (STEP_ROW - 30) // 2)
+	-- The name and its Off / Missing unit tag share one line, so the tag reads as part of the step it marks.
+	local title = Factory.new("Frame", { Name = "Title", Position = UDim2.fromOffset(TEXT_X, 7),
+		Size = UDim2.new(1, -TEXT_X - ROW_RESERVE, 0, 18), BackgroundTransparency = 1, Parent = select },
+		{ Factory.list(6, true) })
+	local name = Factory.text({ Typography = "Section", Size = UDim2.fromOffset(0, 18), AutomaticSize = Enum.AutomaticSize.X,
+		LayoutOrder = 1, Parent = title }, { Factory.new("UIFlexItem", { FlexMode = Enum.UIFlexMode.Shrink }) })
+	local detail = text(select, { Typography = "Description", Position = UDim2.fromOffset(TEXT_X, 25),
+		Size = UDim2.new(1, -TEXT_X - ROW_RESERVE, 0, 16), Theme = { TextColor3 = "TextSecondary" } })
+	local controls = Factory.new("Frame", { Name = "Controls", AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -4, 0, STEP_ROW // 2), Size = UDim2.fromOffset(0, LINE), AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1, Parent = root }, { Factory.list(0, true) })
+	local row = { id = id, root = root, cleanup = cleanup, select = select, node = node, tint = tint, order = order, icon = icon,
+		title = title, name = name, detail = detail, controls = controls, state = "Idle", y = 0 }
+	cleanup:connect(select.Activated, self:_action(function()
+		self:_selectStep(if self.selectedStep == id then nil else id)
+	end))
+	Interact.watch(select, function(state, animate)
+		row.state = state
+		self:_paintRow(row, animate)
+	end, cleanup)
+	-- The row frame spans the reorder buttons too, so the pointer reaching them keeps the row hovered.
+	cleanup:connect(root.MouseEnter, function() self:_hoverRow(row) end)
+	cleanup:connect(root.MouseLeave, function()
+		if self.hoveredRow == row then self:_hoverRow(nil) end
+	end)
+	local function move(delta)
+		return self:_action(function()
+			local _, index = self.steps:Find(id)
+			self:MoveStep(id, math.clamp(index + delta, 1, #self.steps.records))
+		end)
+	end
+	-- Shown on the hovered or open row (always by touch, see _paintReorder); _renderQueue fades the one that has
+	-- nowhere to go. The ⋯ menu stays on every row.
+	row.up = Display.iconButton("chevron-small-up", LINE)
+	row.down = Display.iconButton("chevron-small-down", LINE)
+	row.more = Display.iconButton("three-dots-horizontal", LINE)
+	for i, spec in { { row.up, "MoveUp", move(-1) }, { row.down, "MoveDown", move(1) } } do
+		spec[1].Name, spec[1].LayoutOrder, spec[1].Parent = spec[2], i, controls
+		cleanup:connect(spec[1].Activated, spec[3])
+	end
+	row.more.Name, row.more.LayoutOrder, row.more.Parent = "More", 3, controls
+	cleanup:connect(row.more.Activated, function()
+		local step = self.steps:Find(id)
+		if not step then return end
+		self:_menu(row.more, {
+			{ Name = "Edit", Text = if self.selectedStep == id then "Close editor" else "Edit step",
+				Callback = function() self:_selectStep(if self.selectedStep == id then nil else id) end },
+			{ Name = "Enable", Text = if step.Enabled then "Turn off" else "Turn on",
+				Callback = function() self:UpdateStep(id, { Enabled = not step.Enabled }) end },
+			{ Divider = true },
+			{ Name = "Remove", Text = "Remove step", Danger = true, Callback = function() self:RemoveStep(id) end },
+		})
+	end)
+	return row
+end
+
+-- Inline step editor; every change applies to the step immediately.
+function AutoPlay:_rowEditor(row)
+	if row.editor then return row.editor end
+	local id = row.id
+	local body = Factory.new("Frame", { Name = "StepEditor", Position = UDim2.fromOffset(38, STEP_ROW),
+		Size = UDim2.new(1, -46, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+		Parent = row.root }, { Factory.list(8), Factory.padding(0, 0, 10, 0) })
+	local editor = { body = body }
+	local function update(fields) self:_action(function() self:UpdateStep(id, fields) end)() end
+	local first = line(body, "ActionRow", 1)
+	editor.action = segmented(first, function(action)
+		editor.amount:SetPrefix(if action == "Place" then "×" else "Lv")
+		update({ Action = action, Count = editor.amount.value, TargetLevel = editor.amount.value })
+	end)
+	editor.amount = stepper(first, row.cleanup, function(value)
+		update(if editor.action.value == "Place" then { Count = value } else { TargetLevel = value })
+	end)
+	editor.amount.Instance.AnchorPoint, editor.amount.Instance.Position = Vector2.new(1, 0), UDim2.fromScale(1, 0)
+	local options = optionFields(body, row.cleanup, 2)
+	editor.delay, editor.slot, editor.condition = options.delay, options.slot, options.condition
+	row.cleanup:connect(editor.delay.FocusLost, function()
+		local ok, delay = pcall(readDelay, editor.delay)
+		if ok then
+			update({ Delay = delay })
+		else
+			-- The stored delay goes back in the field; the red outline marks where the entry was refused.
+			self:_notice("Delay must be 0 or more seconds", "Danger")
+			self:_syncRowEditor(row)
+			options.rejectDelay(true)
+		end
+	end)
+	row.cleanup:connect(editor.slot.FocusLost, function() update({ TargetSlot = Util.trim(editor.slot.Text) }) end)
+	row.cleanup:connect(editor.condition.FocusLost, function() update({ Condition = Util.trim(editor.condition.Text) }) end)
+	editor.variantRow = line(body, "VariantRow", 3)
+	editor.variant = self:_variantPicker(editor.variantRow, 1, function(variant)
+		if editor.syncing then return end
+		update({ VariantId = variant })
+	end, row.cleanup)
+	row.editor = editor
+	return editor
+end
+
+function AutoPlay:_syncRowEditor(row)
+	local editor, step = row.editor, self.steps:Find(row.id)
+	if not editor or not step then return end
+	local unit = self.catalog:Get(step.UnitId)
+	editor.syncing = true
+	editor.action:Set(step.Action)
+	editor.amount.max = math.max(MAX_AMOUNT, step.Count or 1, step.TargetLevel or 1)
+	editor.amount.prefix = if step.Action == "Place" then "×" else "Lv"
+	editor.amount:Set(if step.Action == "Place" then step.Count else step.TargetLevel)
+	if not editor.delay:IsFocused() then editor.delay.Text = if step.Delay > 0 then tostring(step.Delay) else "" end
+	if not editor.slot:IsFocused() then editor.slot.Text = step.TargetSlot or "" end
+	if not editor.condition:IsFocused() then editor.condition.Text = step.Condition or "" end
+	local variants = { { Value = "", Label = "Base" } }
+	for _, variant in if unit then unit.Variants else {} do table.insert(variants, { Value = variant.VariantId, Label = variant.Name }) end
+	editor.variant:SetOptions(variants, true)
+	editor.variant:SetValue(step.VariantId or "")
+	editor.variantRow.Visible = #variants > 1
+	editor.syncing = false
+	row.editorHeight = LINE + 8 + OPTIONS + (if editor.variantRow.Visible then 8 + LINE else 0) + 10
+end
+
+function AutoPlay:_selectStep(id)
+	local step = self.steps:Find(id)
+	self.selectedStep = if step then id else nil
+	local row = self.rows[self.selectedStep]
+	if row then
+		self:_rowEditor(row)
+		self:_syncRowEditor(row)
+	end
+	self:_layoutQueue(self.ready)
+	self:_paintSelection(self.ready)
+	-- An open step editor makes the queue taller; the panes grow with it while there is room.
+	self:_fit(self.ready)
+end
+
+-- moved: the step that was just reordered. Every row then eases to its new place and the moved one is marked.
+function AutoPlay:_layoutQueue(animate, moved)
+	local y, centres = 4, {}
+	local duration = motion(animate, if moved then "Reorder" else "Expand")
+	for _, step in self.steps.records do
+		local row = self.rows[step.StepId]
+		if not row then continue end
+		local open = step.StepId == self.selectedStep
+		local height = STEP_ROW + (if open then row.editorHeight or 0 else 0)
+		if row.fresh and animate then
+			row.root.Position = UDim2.fromOffset(30, y)
+			row.root.Size = UDim2.new(1, -12, 0, height)
+		end
+		local tween = Animations.tween(row.root, { Position = UDim2.fromOffset(6, y), Size = UDim2.new(1, -12, 0, height) }, duration)
+		row.y = y
+		local travelling = step.StepId == moved
+		if travelling and tween then
+			-- The moved row passes over the ones it trades places with. A later move cancels this tween, and
+			-- only the newest trip may drop the row back.
+			local trip = (row.trip or 0) + 1
+			row.trip = trip
+			row.root.ZIndex = 2
+			tween.Completed:Once(function()
+				if row.trip == trip then row.root.ZIndex = 1 end
+			end)
+		end
+		if row.fresh or travelling then
+			row.fresh = nil
+			self:_flash(row, animate)
+		end
+		table.insert(centres, y + STEP_ROW // 2)
+		y += height + 4
+	end
+	self.queueHeight = y
+	self.queue.CanvasSize = UDim2.fromOffset(0, y)
+	self:_layoutRail(centres, duration)
+end
+
+-- One segment per gap between consecutive nodes, stopping short of each node. They travel with the rows.
+function AutoPlay:_layoutRail(centres, duration)
+	local segments = self.railSegments
+	for i = 1, #centres - 1 do
+		local top = centres[i] + RAIL_GAP
+		local goal = { Position = UDim2.fromOffset(NODE_X, top), Size = UDim2.fromOffset(1, math.max(0, centres[i + 1] - RAIL_GAP - top)) }
+		local segment = segments[i]
+		if not segment then
+			segment = Factory.new("Frame", { Name = `Segment{i}`, Position = goal.Position, Size = goal.Size,
+				BackgroundTransparency = 0.3, Parent = self.rail, Theme = { BackgroundColor3 = "Border" } })
+			segments[i] = segment
+		elseif not segment.Visible then
+			segment.Position, segment.Size = goal.Position, goal.Size
+		end
+		segment.Visible = true
+		Animations.tween(segment, goal, duration)
+	end
+	for i = math.max(1, #centres), #segments do
+		segments[i].Visible = false
+	end
+end
+
+-- New and moved steps get a brief accent wash so the eye finds them, and the list scrolls to keep them in view.
+function AutoPlay:_flash(row, animate)
+	if not animate or Animations.reducedMotion then return end
+	-- A second wash cancels the first one's tween; only the newest hands the row back to its usual paint.
+	local wash = (row.flashing or 0) + 1
+	row.flashing = wash
+	Theme.bind(row.root, { BackgroundColor3 = "Accent" })
+	row.root.BackgroundTransparency = 0.8
+	local tween = Animations.tween(row.root, { BackgroundTransparency = 1 }, motion(true, "Reorder") * 2, Enum.EasingStyle.Quad)
+	local function done()
+		if row.flashing ~= wash then return end
+		row.flashing = nil
+		if self.rows[row.id] == row then self:_paintRow(row, true) end
+	end
+	if tween then tween.Completed:Once(done) else done() end
+	local canvas = self.queue
+	local window = canvas.AbsoluteWindowSize.Y / self.ctx.scale()
+	local top = canvas.CanvasPosition.Y
+	if row.y + STEP_ROW > top + window then
+		Animations.tween(canvas, { CanvasPosition = Vector2.new(0, row.y + STEP_ROW - window + 8) }, Theme.Motion.Expand)
+	elseif row.y < top then
+		Animations.tween(canvas, { CanvasPosition = Vector2.new(0, math.max(0, row.y - 8)) }, Theme.Motion.Expand)
+	end
+end
+
+function AutoPlay:_dropRow(row, animate)
+	if self.hoveredRow == row then self.hoveredRow = nil end
+	local index = table.find(self.queueCleanup.tasks, row.cleanup)
+	if index then table.remove(self.queueCleanup.tasks, index) end
+	local tween = Animations.tween(row.root, { Position = UDim2.fromOffset(40, row.y), Size = UDim2.new(1, -12, 0, 0) },
+		motion(animate, "Expand"))
+	if tween then
+		tween.Completed:Once(function() row.cleanup:clean() end)
+	else
+		row.cleanup:clean()
+	end
+end
+
+function AutoPlay:_renderQueue()
+	local live = {}
+	local total = #self.steps.records
+	for index, step in self.steps.records do
+		local id = step.StepId
+		live[id] = true
+		local row = self.rows[id]
+		if not row then
+			row = self:_queueRow(id)
+			row.fresh = id == self.freshStep
+			self.rows[id] = row
+		end
+		local unit = self.catalog:Get(step.UnitId)
+		row.order.Text = tostring(index)
+		row.name.Text = if unit then unit.Name else step.UnitId
+		Theme.bind(row.name, { TextColor3 = if step.Enabled then "TextPrimary" else "TextMuted" })
+		row.icon:Set(self.catalog:Image(step.UnitId, step.VariantId))
+		-- A step that is off recedes as a whole: neutral frame, faded art and quiet text, not just a tag.
+		row.icon:SetRarity(if unit and step.Enabled then rarityToken(unit.Rarity) else nil)
+		row.icon:SetDimmed(not step.Enabled)
+		row.detail.Text = summary(step)
+		Theme.bind(row.detail, { TextColor3 = if step.Enabled then "TextSecondary" else "TextMuted" })
+		local status = if not unit then "Missing unit" elseif not step.Enabled then "Off" else nil
+		if row.statusText ~= status then
+			if row.badge then row.badge:Destroy(); row.badge = nil end
+			if status then
+				row.badge = Display.badge(status, if unit then nil else "Warning")
+				row.badge.Size = UDim2.fromOffset(0, 18)
+				row.badge.LayoutOrder = 2
+				row.badge.Parent = row.title
+			end
+			row.statusText = status
+		end
+		row.up.Interactable, row.down.Interactable = index > 1, index < total
+		if id == self.selectedStep then self:_syncRowEditor(row) end
+	end
+	for id, row in self.rows do
+		if not live[id] then
+			self.rows[id] = nil
+			self:_dropRow(row, self.ready)
+		end
+	end
+	local moved = self.movedStep
+	self.freshStep, self.movedStep = nil, nil
+	self.queueCount.Text = plural(total, "step")
+	self.queueEmpty.Visible = total == 0
+	self:_showUndo(self.steps.removed ~= nil, self.ready)
+	if self.selectedStep and not self.steps:Find(self.selectedStep) then self.selectedStep = nil end
+	self:_layoutQueue(self.ready, moved)
+	self:_paintSelection(false)
+	-- Pane heights follow the content in both layouts.
+	self:_fit(self.ready)
+end
+
+function AutoPlay:_renderPresets()
+	local names = {}
+	for name in self.presets do table.insert(names, name) end
+	table.sort(names)
+	self.preset:SetOptions(names, true)
+	self:_presetLabel()
+end
+
+-- Side by side (44/56) fills the visible page height; stacked below STACK_BELOW. Real sizes only, no nested UIScale.
+function AutoPlay:_fit(animate)
+	if not self.queue or not self.addComposer then return end
+	local scale = self.ctx.scale()
+	local displayed = self.panels.AbsoluteSize.X
+	local width = math.floor(displayed / scale)
+	if width <= 0 then return end
+	self.lastWidth = displayed
+	local stacked = width < STACK_BELOW or displayed < STACK_DISPLAYED
+	self.stacked = stacked
+	self:_placeNotice()
+	local leftWidth = if stacked then width else math.floor((width - GAP) * 0.44)
+	local rightWidth = if stacked then width else width - leftWidth - GAP
+	local composer = self.addComposer
+	local dock = self:_dockHeight()
+	local leftHeight, rightHeight
+	if stacked then
+		local shown = self.visibleUnits or 0
+		local list = if shown == 0 then EMPTY else math.min(shown, 4) * (UNIT_ROW + 2)
+		leftHeight = LIST_TOP + list + 4 + dock
+		rightHeight = QUEUE_TOP + math.clamp(self.queueHeight or 0, 120, 6 * (STEP_ROW + 4)) + PAD
+	else
+		local available = 0
+		if self.viewport then
+			available = math.floor(self.viewport.AbsoluteWindowSize.Y / scale) - TOOLBAR - 10 - 20 - 4
+		end
+		-- As tall as the taller pane's content, up to the visible page height; past that the lists scroll.
+		-- Short lists then end with their content instead of leaving an empty slab under it.
+		local shown = self.visibleUnits or 0
+		local list = if shown == 0 then EMPTY else shown * (UNIT_ROW + 2) - 2
+		local need = math.max(LIST_TOP + list + 4 + dock, QUEUE_TOP + (self.queueHeight or 0) + PAD)
+		leftHeight = math.max(MIN_PANE, math.min(need, available))
+		rightHeight = leftHeight
+		-- Past this the composer's fields scroll instead of squeezing the unit list.
+		dock = math.min(dock, leftHeight - LIST_TOP - 4 - LIST_MIN)
+	end
+	local fields = self:_fieldsHeight()
+	composer.body.CanvasSize = UDim2.fromOffset(0, fields + INSET * 2)
+	composer.overflow = if composer.unitId then math.max(0, fields - (dock - DOCK_CHROME)) else 0
+	local duration = motion(animate, "Expand")
+	Animations.tween(self.left, { Size = UDim2.fromOffset(leftWidth, leftHeight) }, duration)
+	Animations.tween(self.right, { Size = UDim2.fromOffset(rightWidth, rightHeight),
+		Position = if stacked then UDim2.fromOffset(0, leftHeight + GAP) else UDim2.fromOffset(leftWidth + GAP, 0) }, duration)
+	self.panels.Size = UDim2.new(1, 0, 0, if stacked then leftHeight + GAP + rightHeight else leftHeight)
+	Animations.tween(composer.root, { Size = UDim2.new(1, 0, 0, dock) }, duration)
+	Animations.tween(self.library, { Size = UDim2.new(1, -12, 0, math.max(UNIT_ROW, leftHeight - LIST_TOP - dock - 4)) }, duration)
+	self.queue.Size = UDim2.new(1, 0, 0, math.max(STEP_ROW, rightHeight - QUEUE_TOP - 4))
+end
+
+function AutoPlay:_publish(reason)
+	self.publishing = true
+	self.ctx.store:set(self.id, { Steps = self.steps:GetSteps(), Presets = self.presets })
+	self.publishing = false
+	Util.safeCall(self.options.Callback, self:GetSteps(), reason)
+end
+
+function AutoPlay:GetValue()
+	return Steps.normalizeState(self.ctx.store:get(self.id))
+end
+
+function AutoPlay:SetValue(value)
+	self.ctx.store:set(self.id, value)
+	Util.safeCall(self.options.Callback, self:GetSteps(), "Import")
+end
+
+function AutoPlay:GetSteps() return self.steps:GetSteps() end
+function AutoPlay:SetSteps(records) self.steps:SetSteps(records); self:_publish("Reset") end
+
+function AutoPlay:AddStep(fields)
+	assert(type(fields) == "table" and self.catalog:Get(fields.UnitId), "Select an available unit")
+	local id = self.steps:Add(fields)
+	self.freshStep = id
+	self:_publish("Add")
+	return id
+end
+
+function AutoPlay:UpdateStep(id, fields)
+	self.steps:Update(id, fields)
+	self:_publish("Update")
+end
+
+function AutoPlay:MoveStep(id, target)
+	self.steps:Move(id, target)
+	self.movedStep = id
+	self:_publish("Move")
+end
+function AutoPlay:RemoveStep(id) self.steps:Remove(id); self:_publish("Remove") end
+function AutoPlay:Undo()
+	if not self.steps:Undo() then return false end
+	self:_publish("Undo")
+	return true
+end
+
+function AutoPlay:SavePreset(name)
+	assert(type(name) == "string" and name:match("%S"), "Enter a preset name")
+	self.presets = table.clone(self.presets)
+	self.presets[name] = self:GetSteps()
+	self:_publish("SavePreset")
+	self:_showPreset(name)
+end
+
+function AutoPlay:LoadPreset(name)
+	assert(self.presets[name], "Choose a saved preset")
+	self.steps:SetSteps(self.presets[name])
+	self:_publish("LoadPreset")
+	self:_selectStep(nil)
+	self:_showPreset(name)
+end
+
+function AutoPlay:SetCatalog(records)
+	self.catalog = Catalog.new(records)
+	self:_setLoading(false)
+	self:_renderCatalog()
+	self:_showComposer(self.addComposer, self.selectedUnit)
+	self:_selectStep(self.selectedStep)
+	self:_renderQueue()
+end
+
+return AutoPlay
+
+end
+
 -- Components/Button
 loaders[nodes["Components/Button"]] = function(script, require)
 local Core = script.Parent.Parent.Core
-local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
-local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 
+local HEIGHT = 28
+
+-- Primary: the one action a screen is for. Secondary: everything else. Ghost: low-emphasis (Cancel).
+-- Destructive: a quiet in-list warning. Danger: a filled, final confirmation.
 local VARIANTS = {
-	Primary = { rest = "Accent", hover = "Accent", text = "OnAccent", hoverAlpha = 0.12 },
-	Secondary = { rest = "SurfaceActive", hover = "SurfaceHover", text = "TextPrimary" },
-	Ghost = { rest = "SurfaceHover", hover = "SurfaceHover", text = "TextPrimary", restAlpha = 1 },
-	Destructive = { rest = "SurfaceActive", hover = "SurfaceHover", text = "Danger" },
+	Primary = { looks = Interact.Looks.Accent, text = "OnAccent" },
+	Secondary = { looks = Interact.Looks.Control, text = "TextPrimary" },
+	Ghost = { looks = Interact.Looks.Quiet, text = "TextPrimary" },
+	Destructive = { looks = Interact.Looks.Control, text = "Danger" },
+	Danger = { looks = Interact.Looks.Danger, text = "OnDanger" },
 }
 
 local Button = Control.extend("Button")
+Button.dimsWhenDisabled = true
+Button.Variants = VARIANTS
 
 -- Plain styled button, usable anywhere (dialogs, headers, inputs).
+-- Set button.Interactable = false to disable it; the fill and label fade on their own.
 function Button.make(options: { [string]: any }): TextButton
 	local variant = VARIANTS[options.Variant or "Secondary"] or VARIANTS.Secondary
-	local restAlpha = variant.restAlpha or 0
-	local height = options.Height or 28
+	local height = options.Height or HEIGHT
 
 	local button = Factory.button({
 		Name = options.Text or "Button",
 		Size = UDim2.fromOffset(options.Width or 0, height),
 		AutomaticSize = if options.Width then Enum.AutomaticSize.None else Enum.AutomaticSize.X,
-		BackgroundTransparency = restAlpha,
+		BackgroundTransparency = variant.looks.Idle[2] or 0,
 		LayoutOrder = options.LayoutOrder or 0,
-		Theme = { BackgroundColor3 = variant.rest },
+		Theme = { BackgroundColor3 = variant.looks.Idle[1] },
 	}, {
-		Factory.corner(Theme.get("RadiusControl") - 1),
+		Factory.corner("MD"),
 		Factory.padding(0, if options.Text then 12 else 6),
 		Factory.list(6, true, { HorizontalAlignment = Enum.HorizontalAlignment.Center }),
 	})
 
+	local icon
 	if options.Icon then
-		Icons.create({ Icon = options.Icon, Color = variant.text }, 16, { LayoutOrder = 1, Parent = button })
+		icon = Icons.create({ Icon = options.Icon, Color = variant.text }, 16, { LayoutOrder = 1, Parent = button })
 	end
 	local label
 	if options.Text then
@@ -221,33 +1929,16 @@ function Button.make(options: { [string]: any }): TextButton
 		}, { Factory.new("UIFlexItem", { FlexMode = Enum.UIFlexMode.Shrink }) })
 	end
 
-	local hovered = false
-	local function paint()
-		local alpha = restAlpha
-		if hovered then
-			alpha = if variant.hoverAlpha then variant.hoverAlpha else 0
+	Interact.fill(button, variant.looks)
+	Interact.press(button, 0.97)
+	Interact.watch(button, function(state, animate)
+		local token = if state == "Disabled" then "TextDisabled" else variant.text
+		if label then
+			Interact.recolor(label, { TextColor3 = token }, if animate then Interact.duration(state) else nil)
 		end
-		Theme.bind(button, { BackgroundColor3 = if hovered then variant.hover else variant.rest })
-		Animations.tween(button, { BackgroundTransparency = alpha }, Theme.Motion.Hover)
-	end
-	button.MouseEnter:Connect(function()
-		hovered = true
-		paint()
-	end)
-	button.MouseLeave:Connect(function()
-		hovered = false
-		paint()
-	end)
-
-	local scale = Factory.new("UIScale", { Parent = button })
-	button.MouseButton1Down:Connect(function()
-		Animations.tween(scale, { Scale = 0.97 }, 0.08)
-	end)
-	button.MouseButton1Up:Connect(function()
-		Animations.tween(scale, { Scale = 1 }, 0.12)
-	end)
-	button.MouseLeave:Connect(function()
-		Animations.tween(scale, { Scale = 1 }, 0.12)
+		if icon and animate then
+			Icons.tint(icon, token)
+		end
 	end)
 
 	if options.Callback then
@@ -348,6 +2039,88 @@ return Button
 
 end
 
+-- Components/ButtonRow
+loaders[nodes["Components/ButtonRow"]] = function(script, require)
+local Core = script.Parent.Parent.Core
+local Factory = require(Core.Factory)
+local Util = require(Core.Util)
+local Control = require(script.Parent.Control)
+local Button = require(script.Parent.Button)
+local Display = require(script.Parent.Display)
+
+local LINE_GAP = 6
+
+-- Several related actions on one line instead of one row each. Buttons wrap when the card gets narrow.
+local ButtonRow = Control.extend("ButtonRow")
+ButtonRow.dimsWhenDisabled = true
+
+export type Options = {
+	Id: string?,
+	Label: string?,
+	Description: string?,
+	Align: ("Left" | "Right")?,
+	Buttons: { { Title: string, Icon: string?, Variant: string?, Tooltip: string?, Callback: (() -> ())? } },
+}
+
+function ButtonRow.new(ctx, parent, options)
+	assert(type(options.Buttons) == "table", "ButtonRow needs a Buttons list")
+	local self = setmetatable(Control.new(ctx, parent, {
+		Id = options.Id,
+		Title = options.Label,
+		Description = options.Description,
+		LayoutOrder = options.LayoutOrder,
+	}, true), ButtonRow)
+	self.options = options
+	self.buttons = {}
+	self.Instance:SetAttribute("NoWindowDrag", true)
+
+	local layout = self.widget:FindFirstChildOfClass("UIListLayout")
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.HorizontalAlignment = if options.Align == "Right" then Enum.HorizontalAlignment.Right else Enum.HorizontalAlignment.Left
+	layout.VerticalAlignment = Enum.VerticalAlignment.Top
+	layout.Padding = UDim.new(0, 8)
+	layout.Wraps = true
+
+	for index, spec in options.Buttons do
+		-- The slot is taller than its button so wrapped lines keep a gap between them.
+		local slot = Factory.new("Frame", {
+			Name = spec.Title or "Button",
+			Size = UDim2.fromOffset(0, 28 + LINE_GAP),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundTransparency = 1,
+			LayoutOrder = index,
+			Parent = self.widget,
+		})
+		local button = Button.make({ Text = spec.Title, Icon = spec.Icon, Variant = spec.Variant })
+		button.Parent = slot
+		self.cleanup:connect(button.Activated, function()
+			if not self.disabled then
+				Util.safeCall(spec.Callback)
+			end
+		end)
+		if spec.Tooltip then
+			self.cleanup:add(Display.tooltip(ctx.popups, button, spec.Tooltip))
+		end
+		self.buttons[index] = button
+	end
+
+	return self
+end
+
+function ButtonRow:GetButton(index: number): TextButton?
+	return self.buttons[index]
+end
+
+function ButtonRow:GetValue()
+	return nil
+end
+
+function ButtonRow:SetValue() end
+
+return ButtonRow
+
+end
+
 -- Components/Card
 loaders[nodes["Components/Card"]] = function(script, require)
 local Core = script.Parent.Parent.Core
@@ -357,6 +2130,7 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local PopupManager = require(Overlays.PopupManager)
 local Components = script.Parent
@@ -367,9 +2141,12 @@ local AnimatedImage = require(Components.AnimatedImage)
 local CONTROLS = {
 	Toggle = require(Components.Toggle),
 	Slider = require(Components.Slider),
+	Stepper = require(Components.Stepper),
+	Segmented = require(Components.Segmented),
 	Dropdown = require(Components.Dropdown),
 	PrioritySelector = require(Components.PrioritySelector),
 	UpdateLog = require(Components.UpdateLog),
+	AutoPlay = require(Components.AutoPlayFeature),
 	Button = require(Components.Button),
 	Input = require(Components.Input),
 	Keybind = require(Components.Keybind),
@@ -395,6 +2172,7 @@ export type Options = {
 	Icon: any?,
 	AnimatedIcon: { [string]: any }?,
 	Badge: string?,
+	BadgeKind: string?,
 	Collapsible: boolean?,
 	DefaultExpanded: boolean?,
 	Toggle: boolean?,
@@ -425,6 +2203,7 @@ function Card.new(section, options: Options)
 		end
 	end
 	local grid = section.grid
+	local glass = grid and ctx.glass == true
 	local self = setmetatable({
 		section = section,
 		options = options,
@@ -434,6 +2213,8 @@ function Card.new(section, options: Options)
 		visible = true,
 		disabled = false,
 		grid = grid,
+		-- A grid tile is its own surface: frosted glass on an Acrylic window, otherwise solid.
+		tileAlpha = if glass then Theme.Glass.Tile else 0.04,
 		compactDropdowns = options.Layout == "CompactGrid",
 		collapsible = options.Collapsible == true or grid,
 	}, Card)
@@ -466,7 +2247,7 @@ function Card.new(section, options: Options)
 		Name = options.Id or options.Title,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = if grid then Enum.AutomaticSize.None else Enum.AutomaticSize.Y,
-		BackgroundTransparency = if grid then 0.04 else 1,
+		BackgroundTransparency = if grid then self.tileAlpha else 1,
 		LayoutOrder = section.order,
 		ClipsDescendants = grid,
 		Parent = section.container,
@@ -474,7 +2255,7 @@ function Card.new(section, options: Options)
 	}, {
 		Factory.list(0, false, { HorizontalAlignment = Enum.HorizontalAlignment.Center }),
 		if grid then Factory.corner(Theme.get("RadiusCard") - 2) else nil,
-		if grid then Factory.stroke("Border", 0.5) else nil,
+		if glass then Factory.rim() elseif grid then Factory.stroke("Border", 0.5) else nil,
 	}))
 	self.Instance:SetAttribute("NoWindowDrag", self.collapsible or options.NavigateTo ~= nil or options.Toggle == true)
 
@@ -532,19 +2313,24 @@ function Card:_buildHeader()
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
 		LayoutOrder = 1,
-		Active = self.collapsible or options.NavigateTo ~= nil,
+		-- A plain toggle row is one big switch: pressing anywhere on it flips the feature.
+		Active = self.collapsible or options.NavigateTo ~= nil or options.Toggle == true,
 		Parent = self.Instance,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
 	}, {
 		Factory.padding(if options.Description then 9 else 12, PAD_X),
-		Factory.new("UISizeConstraint", { MinSize = Vector2.new(0, 44) }),
+		-- A 44px row at least. With AutomaticSize, Roblox applies MinSize to the content and adds the padding
+		-- on top, so the minimum leaves the padding out (a bare 44 made title-only rows 68px tall).
+		Factory.new("UISizeConstraint", { MinSize = Vector2.new(0, 44 - (if options.Description then 9 else 12) * 2) }),
 		Factory.list(10, not grid, {
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			HorizontalFlex = if grid then nil else Enum.UIFlexAlignment.None,
 		}),
+		-- Rounds the hover highlight so it follows the group's corners.
+		if grid then nil else Factory.corner("LG"),
 	})
 	self.header = header
-	header:SetAttribute("NoWindowDrag", self.collapsible or options.NavigateTo ~= nil)
+	header:SetAttribute("NoWindowDrag", self.collapsible or options.NavigateTo ~= nil or options.Toggle == true)
 
 	if options.AnimatedIcon then
 		local anim = AnimatedImage.new(Util.merge(options.AnimatedIcon, { Size = UDim2.fromOffset(ICON + 4, ICON + 4) }))
@@ -636,7 +2422,7 @@ function Card:_buildHeader()
 	end
 
 	if options.Badge then
-		self:SetBadge(options.Badge)
+		self:SetBadge(options.Badge, options.BadgeKind)
 	end
 
 	if self.collapsible or options.NavigateTo then
@@ -648,26 +2434,31 @@ function Card:_buildHeader()
 			Parent = self.actions,
 		})
 		self.chevron = chevron
+	end
 
-		self.cleanup:connect(header.MouseEnter, function()
-			Animations.tween(header, { BackgroundTransparency = if grid then 1 else 0.6 }, Theme.Motion.Hover)
-			if grid then
-				Theme.bind(self.Instance, { BackgroundColor3 = "SurfaceHover" })
-			end
-		end)
-		self.cleanup:connect(header.MouseLeave, function()
-			Animations.tween(header, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-			if grid then
-				Theme.bind(self.Instance, { BackgroundColor3 = "Surface" })
-			end
-		end)
+	if self.collapsible or options.NavigateTo or options.Toggle then
+		if grid then
+			-- A tile lights up as a whole; its header only covers the top of it. Glass frosts denser under the pointer.
+			local alpha = self.tileAlpha
+			Interact.fill(header, {
+				Idle = { "Surface", alpha },
+				Hover = { "SurfaceHover", math.max(0.04, alpha - 0.12) },
+				Press = { "SurfaceActive", math.max(0.04, alpha - 0.2) },
+				Disabled = { "Surface", alpha },
+			}, self.cleanup, self.Instance)
+		else
+			Interact.fill(header, Interact.Looks.Row, self.cleanup)
+		end
 		self.cleanup:connect(header.Activated, function()
-			if not self.disabled then
-				if options.NavigateTo then
-					self.section.page.window:SelectPage(options.NavigateTo)
-				else
-					self:SetExpanded(not self:IsExpanded())
-				end
+			if self.disabled then
+				return
+			end
+			if options.NavigateTo then
+				self.section.page.window:SelectPage(options.NavigateTo)
+			elseif self.collapsible then
+				self:SetExpanded(not self:IsExpanded())
+			elseif self.enabledId then
+				self.ctx.store:set(self.enabledId, not self.ctx.store:get(self.enabledId))
 			end
 		end)
 	end
@@ -710,15 +2501,25 @@ function Card:_buildBody()
 			Parent = inner,
 		})
 		self.cleanup:connect(inner:GetPropertyChangedSignal("AbsoluteSize"), function() self:_fitDropdownGrid() end)
+		-- Fires when a field is shown or hidden; the height itself never depends on rendered measurements.
 		self.cleanup:connect(self.dropdownLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
-			-- Both absolute measurements include ancestor UIScale; convert back to layout pixels once.
-			local scale = self.dropdownLayout.AbsoluteCellSize.Y / 54
-			if scale <= 0 then return end
-			local height = self.dropdownLayout.AbsoluteContentSize.Y / scale
-			inner.Size = UDim2.new(1, 0, 0, if height > 0 then math.round(height) + 24 else 0)
+			self:_fitDropdownHeight()
 		end)
 		self:_fitDropdownGrid()
 	end
+end
+
+-- Height from columns and visible fields. Reading AbsoluteContentSize instead left a collapsed group (whose
+-- layout reports nothing while hidden) at the height of an earlier, narrower layout, with empty rows.
+function Card:_fitDropdownHeight()
+	local shown = 0
+	for _, control in self.controls do
+		if control.visible ~= false then
+			shown += 1
+		end
+	end
+	local rows = math.ceil(shown / (self.dropdownColumns or 1))
+	self.content.Size = UDim2.new(1, 0, 0, if rows > 0 then rows * 54 + (rows - 1) * 12 + 24 else 0)
 end
 
 function Card:_fitDropdownGrid()
@@ -739,6 +2540,7 @@ function Card:_fitDropdownGrid()
 		self.dropdownLayout.CellSize = UDim2.fromOffset(cell, 54)
 	end
 	self.dropdownLayout.FillDirectionMaxCells = columns
+	self:_fitDropdownHeight()
 end
 
 function Card:_buildSwitch()
@@ -746,6 +2548,7 @@ function Card:_buildSwitch()
 	local track, render = Toggle.switch()
 	track.LayoutOrder = 5
 	track.Parent = self.actions
+	self.switch = track
 
 	local id, value = store:define(if options.Id then `{options.Id}.enabled` else nil, options.Default == true)
 	self.enabledId = id
@@ -978,6 +2781,7 @@ function Card:_add(kind: string, options: { [string]: any })
 		if index then
 			table.remove(self.controls, index)
 			self.count -= 1
+			if self.compactDropdowns then self:_fitDropdownHeight() end
 			self:_layoutBody(false)
 		end
 	end
@@ -985,6 +2789,7 @@ function Card:_add(kind: string, options: { [string]: any })
 	if self.disabled then
 		control:SetDisabled(true)
 	end
+	if self.compactDropdowns then self:_fitDropdownHeight() end
 	self:_layoutBody(false)
 	return control
 end
@@ -997,6 +2802,12 @@ for kind in CONTROLS do
 	Card["Add" .. kind] = function(self, options)
 		return self:_add(kind, options)
 	end
+end
+
+-- Several actions on one wrapping line. Loaded on first use.
+function Card:AddButtonRow(options)
+	CONTROLS.ButtonRow = CONTROLS.ButtonRow or require(Components.ButtonRow)
+	return self:_add("ButtonRow", options)
 end
 
 function Card:AddAnimatedImage(options)
@@ -1079,6 +2890,9 @@ end
 function Card:SetDisabled(disabled: boolean)
 	self.disabled = disabled
 	self.header.Interactable = not disabled
+	if self.switch then
+		self.switch.Interactable = not disabled
+	end
 	Theme.setTextDisabled(self.titleLabel, disabled)
 	Theme.setTextDisabled(self.descriptionLabel, disabled)
 	if self.icon and self.icon:IsA("TextLabel") then
@@ -1106,7 +2920,7 @@ end
 
 function Card:Flash()
 	local target = if self.grid then self.Instance else self.header
-	local rest = if self.grid then 0 else 1
+	local rest = if self.grid then self.tileAlpha else 1
 	Theme.bind(target, { BackgroundColor3 = "SurfaceActive" })
 	target.BackgroundTransparency = 0
 	task.delay(0.35, function()
@@ -1202,7 +3016,7 @@ local function field(width: number, order: number, parent: Instance)
 		LayoutOrder = order,
 		Parent = parent,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
-	}, { Factory.corner(7), Factory.padding(0, 8) })
+	}, { Factory.corner("SM"), Factory.padding(0, 8) })
 	return Factory.text({
 		ClassName = "TextBox",
 		Size = UDim2.fromScale(1, 1),
@@ -1224,7 +3038,7 @@ function ColorPicker.new(ctx, parent, options)
 		BackgroundTransparency = 0,
 		LayoutOrder = 2,
 		Parent = self.widget,
-	}, { Factory.corner(7), Factory.stroke("Border") })
+	}, { Factory.corner("SM"), Factory.stroke("Border") })
 	self.swatch = swatch
 
 	self.hexLabel = Factory.text({
@@ -1326,13 +3140,13 @@ function ColorPicker:Open()
 		LayoutOrder = 1,
 		ClipsDescendants = false,
 		Parent = surface,
-	}, { Factory.corner(8) })
+	}, { Factory.corner("MD") })
 	local white = Factory.new("Frame", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		Parent = sv,
 	}, {
-		Factory.corner(8),
+		Factory.corner("MD"),
 		Factory.new("UIGradient", { Transparency = NumberSequence.new(0, 1) }),
 	})
 	Factory.new("Frame", {
@@ -1341,25 +3155,25 @@ function ColorPicker:Open()
 		ZIndex = 2,
 		Parent = sv,
 	}, {
-		Factory.corner(8),
+		Factory.corner("MD"),
 		Factory.new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0) }),
 	})
 	white.ZIndex = 1
 	local svCursor = cursor(sv, 12)
 
-	local hueBar = bar(12, 2, surface)
+	local hueBar = bar(14, 2, surface)
 	local stops = {}
 	for i = 0, 6 do
 		table.insert(stops, ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6 % 1, 1, 1)))
 	end
 	Factory.new("UIGradient", { Color = ColorSequence.new(stops), Parent = hueBar })
-	local hueCursor = cursor(hueBar, 14)
+	local hueCursor = cursor(hueBar, 16)
 
 	local alphaBar, alphaCursor, alphaGradient
 	if self.hasAlpha then
-		alphaBar = bar(12, 3, surface)
+		alphaBar = bar(14, 3, surface)
 		alphaGradient = Factory.new("UIGradient", { Transparency = NumberSequence.new(0, 1), Parent = alphaBar })
-		alphaCursor = cursor(alphaBar, 14)
+		alphaCursor = cursor(alphaBar, 16)
 	end
 
 	local inputs = Factory.new("Frame", {
@@ -1484,7 +3298,7 @@ function ColorPicker:Open()
 			BackgroundColor3 = color,
 			LayoutOrder = i,
 			Parent = recentRow,
-		}, { Factory.corner(6), Factory.stroke("Border") })
+		}, { Factory.corner("SM"), Factory.stroke("Border") })
 		chip.Activated:Connect(function()
 			h, s, v = color:ToHSV()
 			commit()
@@ -1523,8 +3337,15 @@ loaders[nodes["Components/Control"]] = function(script, require)
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
+local Interact = require(Core.Interact)
 local Cleanup = require(Core.Cleanup)
 local Util = require(Core.Util)
+
+-- How much of a fill survives while its control is disabled.
+local DISABLED_OPACITY = 0.45
+-- Fill transparency a control had before it was disabled, restored when it is enabled again.
+local enabledAlpha = setmetatable({}, { __mode = "k" })
 
 -- Shared base for every control: a row with title/description on the left and a widget on the right.
 local Control = {}
@@ -1540,7 +3361,8 @@ export type Context = {
 	cardTitle: string?,
 }
 
-function Control.new(ctx: Context, parent: GuiObject, options: { [string]: any }, stacked: boolean?)
+-- clickable: the row itself is a button, so a small widget (a switch) can be operated from anywhere on its row.
+function Control.new(ctx: Context, parent: GuiObject, options: { [string]: any }, stacked: boolean?, clickable: boolean?)
 	local self = setmetatable({
 		ctx = ctx,
 		options = options,
@@ -1550,13 +3372,17 @@ function Control.new(ctx: Context, parent: GuiObject, options: { [string]: any }
 	}, Control)
 
 	local hasText = options.Title ~= nil or options.Description ~= nil
-	self.Instance = self.cleanup:add(Factory.new("Frame", {
+	local row = {
 		Name = options.Id or options.Title or "Control",
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
 		LayoutOrder = options.LayoutOrder or 0,
-	}, {
+	}
+	if clickable then
+		row.AutoButtonColor, row.Text = false, ""
+	end
+	self.Instance = self.cleanup:add(Factory.new(if clickable then "TextButton" else "Frame", row, {
 		Factory.list(if stacked then 8 else 12, not stacked, {
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			HorizontalFlex = if stacked then nil else Enum.UIFlexAlignment.None,
@@ -1678,15 +3504,42 @@ function Control:normalize(value: any): any
 	return value
 end
 
+-- Simple controls set this so their fills fade with their text. Composite workspaces manage their own states.
+Control.dimsWhenDisabled = false
+
+local function dimFill(inst: GuiObject, disabled: boolean)
+	if disabled then
+		local alpha = inst.BackgroundTransparency
+		if enabledAlpha[inst] == nil and type(alpha) == "number" and alpha < 1 then
+			enabledAlpha[inst] = alpha
+			Animations.tween(inst, { BackgroundTransparency = 1 - (1 - alpha) * DISABLED_OPACITY })
+		end
+	elseif enabledAlpha[inst] ~= nil then
+		Animations.tween(inst, { BackgroundTransparency = enabledAlpha[inst] })
+		enabledAlpha[inst] = nil
+	end
+end
+
 function Control:SetDisabled(disabled: boolean)
 	self.disabled = disabled
 	self.Instance.Interactable = not disabled
 	local alpha = if disabled then 0.55 else 0
+	local dims = self.dimsWhenDisabled
 	for _, inst in self.Instance:GetDescendants() do
 		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
 			Theme.setTextDisabled(inst, disabled)
 		elseif inst:IsA("ImageLabel") then
 			inst.ImageTransparency = alpha
+		end
+		if dims and inst:IsA("GuiObject") then
+			if Interact.painted[inst] then
+				-- Painted surfaces show their own Disabled look as soon as they stop being interactable.
+				if inst:IsA("GuiButton") then
+					inst.Interactable = not disabled
+				end
+			else
+				dimFill(inst, disabled)
+			end
 		end
 	end
 end
@@ -1744,6 +3597,7 @@ local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 local AnimatedImage = require(script.Parent.AnimatedImage)
@@ -1768,13 +3622,13 @@ function Display.badge(text: string, kind: string?): Frame
 		BackgroundTransparency = if tinted then 0.84 else 0,
 		Theme = { BackgroundColor3 = tokens[1] },
 	}, {
-		Factory.corner(6),
+		Factory.corner("SM"),
 		Factory.padding(0, 7),
 	})
 	Factory.text({
 		Name = "Label",
 		Text = text,
-		Typography = "Hint",
+		Typography = "Badge",
 		Size = UDim2.fromScale(0, 1),
 		AutomaticSize = Enum.AutomaticSize.X,
 		TextTruncate = Enum.TextTruncate.None,
@@ -1784,8 +3638,52 @@ function Display.badge(text: string, kind: string?): Frame
 	return badge
 end
 
+-- Centred placeholder for a list, page or search with nothing to show: an icon, a line, and what to do next.
+function Display.empty(options: { Icon: string?, Title: string, Hint: string?, Height: number? }): Frame
+	local frame = Factory.new("Frame", {
+		Name = "Empty",
+		Size = UDim2.new(1, 0, 0, options.Height or 120),
+		BackgroundTransparency = 1,
+	}, {
+		Factory.list(6, false, {
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+		}),
+		Factory.padding(8, 16),
+	})
+	if options.Icon then
+		Icons.create({ Icon = options.Icon, Color = "TextMuted" }, 22, { LayoutOrder = 1, Parent = frame })
+	end
+	Factory.text({
+		Name = "Title",
+		Text = options.Title,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Size = UDim2.new(1, 0, 0, 18),
+		LayoutOrder = 2,
+		Parent = frame,
+		Theme = { TextColor3 = "TextSecondary" },
+	})
+	if options.Hint then
+		Factory.text({
+			Name = "Hint",
+			Text = options.Hint,
+			Typography = "Description",
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextWrapped = true,
+			TextTruncate = Enum.TextTruncate.None,
+			Size = UDim2.fromScale(1, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			LayoutOrder = 3,
+			Parent = frame,
+			Theme = { TextColor3 = "TextMuted" },
+		})
+	end
+	return frame
+end
+
 -- Label: title + optional value on the right.
 local Label = Control.extend("Label")
+Label.dimsWhenDisabled = true
 Display.Label = Label
 
 function Label.new(ctx, parent, options)
@@ -1857,6 +3755,7 @@ end
 
 -- Status badge row
 local Status = Control.extend("Status")
+Status.dimsWhenDisabled = true
 Display.Status = Status
 
 function Status.new(ctx, parent, options)
@@ -1884,6 +3783,7 @@ end
 
 -- Progress bar: Value 0..1 or nil for an indeterminate shimmer.
 local Progress = Control.extend("Progress")
+Progress.dimsWhenDisabled = true
 Display.Progress = Progress
 
 function Progress.new(ctx, parent, options)
@@ -1965,7 +3865,7 @@ function Image.new(ctx, parent, options)
 		ClipsDescendants = true,
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "Background" },
-	}, { Factory.corner(10) })
+	}, { Factory.corner("MD") })
 
 	if options.Columns and options.Frames then
 		self.animation = AnimatedImage.new({
@@ -2023,9 +3923,10 @@ function Display.tooltip(popups, target: GuiObject, text: string): () -> ()
 			local tip = Factory.new("Frame", {
 				Size = UDim2.fromOffset(0, 24),
 				AutomaticSize = Enum.AutomaticSize.X,
+				BackgroundTransparency = Theme.Glass.Overlay,
 				Theme = { BackgroundColor3 = "SurfaceActive" },
 			}, {
-				Factory.corner(6),
+				Factory.corner("SM"),
 				Factory.stroke("PaletteBorder"),
 				Factory.padding(0, 8),
 				Factory.new("UISizeConstraint", { MaxSize = Vector2.new(260, 24) }),
@@ -2041,6 +3942,8 @@ function Display.tooltip(popups, target: GuiObject, text: string): () -> ()
 				content = tip,
 				anchor = target,
 				gap = 6,
+				shadow = "Small",
+				radius = 6,
 				onClose = function()
 					open = nil
 				end,
@@ -2062,7 +3965,7 @@ function Display.tooltip(popups, target: GuiObject, text: string): () -> ()
 	end
 end
 
--- Icon button used in headers.
+-- Icon button used in headers and toolbars. Disable it with button.Interactable = false.
 function Display.iconButton(icon: any, size: number?, callback: (() -> ())?): TextButton
 	local box = size or 26
 	local button = Factory.button({
@@ -2070,24 +3973,21 @@ function Display.iconButton(icon: any, size: number?, callback: (() -> ())?): Te
 		Size = UDim2.fromOffset(box, box),
 		BackgroundTransparency = 1,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
-	}, { Factory.corner(7) })
+	}, { Factory.corner("SM") })
 	local glyph = Icons.create(icon, math.round(box * 0.62), {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Parent = button,
 	})
-	button.MouseEnter:Connect(function()
-		Animations.tween(button, { BackgroundTransparency = 0 }, Theme.Motion.Hover)
-		if type(icon) == "string" then
-			Icons.tint(glyph, "TextPrimary")
-		end
-	end)
-	button.MouseLeave:Connect(function()
-		Animations.tween(button, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-		if type(icon) == "string" then
-			Icons.tint(glyph, "TextSecondary")
-		end
-	end)
+	Interact.fill(button, Interact.Looks.Quiet)
+	if type(icon) == "string" then
+		-- The glyph is created in its resting tint, so only later state changes repaint it.
+		Interact.watch(button, function(state, changed)
+			if changed then
+				Icons.tint(glyph, if state == "Disabled" then "TextDisabled" elseif state == "Idle" then "TextSecondary" else "TextPrimary")
+			end
+		end)
+	end
 	if callback then
 		button.Activated:Connect(function()
 			Util.safeCall(callback)
@@ -2109,13 +4009,17 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
 local PopupManager = require(Overlays.PopupManager)
 local Control = require(script.Parent.Control)
 
 local ROW = 30
 local MAX_ROWS = 8
+-- A multi-select field names up to this many choices, then switches to a count.
+local MAX_NAMED = 2
 
 local Dropdown = Control.extend("Dropdown")
+Dropdown.dimsWhenDisabled = true
 
 local function label(option: any): string
 	return if type(option) == "table" then option.Label or tostring(option.Value) else tostring(option)
@@ -2138,9 +4042,9 @@ function Dropdown.new(ctx, parent, options)
 		self.widget.Size = UDim2.new(1, 0, 0, 32)
 		if self.titleLabel then
 			self.titleLabel.Size = UDim2.new(1, 0, 0, 16)
-			self.titleLabel.FontFace = Theme.Typography.Hint.FontFace
-			self.titleLabel.TextSize = Theme.Typography.Hint.TextSize
-			Theme.bind(self.titleLabel, { TextColor3 = "TextMuted" })
+			self.titleLabel.FontFace = Theme.Typography.Label.FontFace
+			self.titleLabel.TextSize = Theme.Typography.Label.TextSize
+			Theme.bind(self.titleLabel, { TextColor3 = "TextSecondary" })
 			self.descriptionLabel.Visible = false
 		end
 	end
@@ -2153,7 +4057,7 @@ function Dropdown.new(ctx, parent, options)
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, {
-		Factory.corner(Theme.get("RadiusControl") - 1),
+		Factory.corner("MD"),
 		Factory.padding(0, 8, 0, 10),
 	})
 	self.field = field
@@ -2163,18 +4067,15 @@ function Dropdown.new(ctx, parent, options)
 		Parent = field,
 	})
 
-	Icons.create("down", 16, {
+	-- Turns over while the menu is open.
+	self.chevron = Icons.create("down", 16, {
+		Name = "Chevron",
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.fromScale(1, 0.5),
 		Parent = field,
 	})
 
-	self.cleanup:connect(field.MouseEnter, function()
-		Theme.bind(field, { BackgroundColor3 = "SurfaceHover" })
-	end)
-	self.cleanup:connect(field.MouseLeave, function()
-		Theme.bind(field, { BackgroundColor3 = "SurfaceActive" })
-	end)
+	Interact.fill(field, Interact.Looks.Control, self.cleanup)
 
 	local default = options.Default
 	if self.multi then
@@ -2213,8 +4114,13 @@ function Dropdown:_isSelected(value: any): boolean
 end
 
 function Dropdown:_renderValue()
-	self.valueLabel.Text = self:stateText() or "Select"
-	Theme.bind(self.valueLabel, { TextColor3 = if self:stateText() then "TextPrimary" else "TextMuted" })
+	local text = self:stateText()
+	-- A long comma list would be cut off mid-word, so the field counts instead.
+	if text and self.multi and #self:GetValue() > MAX_NAMED then
+		text = `{#self:GetValue()} selected`
+	end
+	self.valueLabel.Text = text or self.options.Placeholder or "Select"
+	Theme.bind(self.valueLabel, { TextColor3 = if text then "TextPrimary" else "TextMuted" })
 end
 
 function Dropdown:stateText(): string?
@@ -2367,7 +4273,7 @@ function Dropdown:Open()
 				Parent = list,
 				Theme = { BackgroundColor3 = "PaletteSelected" },
 			}, {
-				Factory.corner(7),
+				Factory.corner("SM"),
 				Factory.padding(0, 10),
 			})
 			Factory.text({
@@ -2454,6 +4360,7 @@ function Dropdown:Open()
 			surface.Size = UDim2.fromOffset(math.max(1, math.round(self.field.AbsoluteSize.X / self.ctx.popups.scale)), 0)
 		end)
 	end
+	Animations.tween(self.chevron, { Rotation = 180 }, Theme.Motion.Dropdown)
 	self.popup = self.ctx.popups:open({
 		content = surface,
 		anchor = self.field,
@@ -2463,6 +4370,7 @@ function Dropdown:Open()
 			stopKeys()
 			self.popup = nil
 			self.renderList = nil
+			Animations.tween(self.chevron, { Rotation = 0 }, Theme.Motion.Dropdown)
 		end,
 	})
 end
@@ -2523,6 +4431,7 @@ local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 
 local TextInput = Control.extend("Input")
+TextInput.dimsWhenDisabled = true
 
 function TextInput.new(ctx, parent, options)
 	local self = setmetatable(Control.new(ctx, parent, options), TextInput)
@@ -2534,11 +4443,29 @@ function TextInput.new(ctx, parent, options)
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, {
-		Factory.corner(Theme.get("RadiusControl") - 1),
+		Factory.corner("MD"),
 		Factory.padding(0, 6, 0, 10),
 	})
-	local stroke = Factory.stroke("Accent", 1)
+	-- One outline tells the whole story: faint on hover, accent while typing, red while the value is rejected.
+	local stroke = Factory.stroke("Border", 1)
 	stroke.Parent = box
+	local hovered, focused = false, false
+	local function outline()
+		local invalid = self.error ~= nil and self.error.Visible
+		Theme.bind(stroke, { Color = if invalid then "Danger" elseif focused then "Accent" else "Border" })
+		Animations.tween(stroke, {
+			Transparency = if invalid or focused then 0.15 elseif hovered then 0.2 else 1,
+		}, Theme.Motion.Hover)
+	end
+	self.outline = outline
+	self.cleanup:connect(box.MouseEnter, function()
+		hovered = true
+		outline()
+	end)
+	self.cleanup:connect(box.MouseLeave, function()
+		hovered = false
+		outline()
+	end)
 
 	local field = Factory.text({
 		ClassName = "TextBox",
@@ -2596,7 +4523,8 @@ function TextInput.new(ctx, parent, options)
 	end)
 
 	self.cleanup:connect(field.Focused, function()
-		Animations.tween(stroke, { Transparency = 0.4 }, Theme.Motion.Hover)
+		focused = true
+		outline()
 	end)
 	self.cleanup:connect(field:GetPropertyChangedSignal("Text"), function()
 		if clear then
@@ -2607,7 +4535,7 @@ function TextInput.new(ctx, parent, options)
 		end
 	end)
 	self.cleanup:connect(field.FocusLost, function(enter)
-		Animations.tween(stroke, { Transparency = 1 }, Theme.Motion.Hover)
+		focused = false
 		if enter or not options.SubmitOnEnter then
 			self:_commit(field.Text)
 		else
@@ -2616,6 +4544,7 @@ function TextInput.new(ctx, parent, options)
 		if enter then
 			Util.safeCall(options.OnSubmit, self:GetValue())
 		end
+		outline()
 	end)
 
 	self:register("input text")
@@ -2629,6 +4558,7 @@ function TextInput:_commit(text: string)
 		local message = if ok then (if result == true or result == nil then nil else (if type(result) == "string" then result else "Invalid value")) else "Invalid value"
 		self.error.Text = message or ""
 		self.error.Visible = message ~= nil
+		self.outline()
 		if message then
 			return
 		end
@@ -2658,7 +4588,9 @@ loaders[nodes["Components/Keybind"]] = function(script, require)
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 
@@ -2670,6 +4602,7 @@ local IGNORED = {
 }
 
 local Keybind = Control.extend("Keybind")
+Keybind.dimsWhenDisabled = true
 
 function Keybind.new(ctx, parent, options)
 	local self = setmetatable(Control.new(ctx, parent, options), Keybind)
@@ -2684,11 +4617,20 @@ function Keybind.new(ctx, parent, options)
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, {
-		Factory.corner(7),
+		Factory.corner("MD"),
 		Factory.padding(0, 10),
 		Factory.new("UISizeConstraint", { MinSize = Vector2.new(54, 26) }),
 	})
 	self.chip = chip
+	Interact.fill(chip, Interact.Looks.Control, self.cleanup)
+	-- Lit and breathing while the control waits for a key.
+	self.ring = Factory.stroke("Accent", 1)
+	self.ring.Parent = chip
+	self.cleanup:add(function()
+		if self.stopPulse then
+			self.stopPulse()
+		end
+	end)
 
 	self.chipLabel = Factory.text({
 		Size = UDim2.fromScale(1, 1),
@@ -2751,6 +4693,17 @@ end
 
 function Keybind:_listen(on: boolean)
 	self.listening = on
+	if self.stopPulse then
+		self.stopPulse()
+		self.stopPulse = nil
+	end
+	if on then
+		-- The loop breathes away from the value it starts at, so settle on the lit ring first.
+		Animations.tween(self.ring, { Transparency = 0.1 })
+		self.stopPulse = Animations.loop(self.ring, { Transparency = 0.65 }, 0.7)
+	else
+		Animations.tween(self.ring, { Transparency = 1 }, Theme.Motion.Hover)
+	end
 	self:_render()
 end
 
@@ -2789,20 +4742,532 @@ return Keybind
 
 end
 
+-- Components/Primitives
+loaders[nodes["Components/Primitives"]] = function(script, require)
+local Core = script.Parent.Parent.Core
+local Theme = require(Core.Theme)
+local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
+local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
+local Util = require(Core.Util)
+local PopupManager = require(script.Parent.Parent.Overlays.PopupManager)
+
+-- Building blocks shared by the feature workspaces (Auto Play and the like), so a segmented control,
+-- stepper, search field, menu or panel looks and behaves the same on every page.
+local Primitives = {}
+
+Primitives.HEIGHT = 28
+
+local QUIET_ON_FILL = {
+	Idle = { "ControlHover", 1 },
+	Hover = { "ControlHover", 0 },
+	Press = { "ControlPress", 0 },
+	Disabled = { "ControlHover", 1 },
+}
+
+local MENU_ROW = {
+	Idle = { "PaletteSelected", 1 },
+	Hover = { "PaletteSelected", 0 },
+	Press = { "SurfaceActive", 0 },
+	Disabled = { "PaletteSelected", 1 },
+}
+
+local function glyphTint(state: string): string
+	return if state == "Disabled" then "TextDisabled" elseif state == "Idle" then "TextSecondary" else "TextPrimary"
+end
+
+-- A bordered content panel. glass: frosted over an Acrylic window and edged by the glass rim, like section groups.
+function Primitives.panel(props: { [string]: any }?, glass: boolean?): Frame
+	local merged = { BackgroundTransparency = if glass then Theme.Glass.Pane else 0.04, Theme = { BackgroundColor3 = "Surface" } }
+	for key, value in props or {} do
+		merged[key] = value
+	end
+	return Factory.new("Frame", merged, { Factory.corner("LG"), if glass then Factory.rim() else Factory.stroke("Border", 0.55) })
+end
+
+export type SegmentedOptions = {
+	Options: { { Id: any, Label: string, Icon: string? } },
+	Value: any?,
+	Height: number?,
+	Name: string?,
+	Fill: any?, -- token of the sliding selection
+	OnChanged: ((any) -> ())?,
+}
+
+-- Mutually exclusive choices with a selection that slides between equal-width segments.
+-- Returns { Instance, Set(id, silent?), Get(), SetEnabled(id, enabled) }.
+function Primitives.segmented(options: SegmentedOptions)
+	local items = options.Options
+	local count = math.max(1, #items)
+	local height = options.Height or 32
+
+	local root = Factory.new("Frame", {
+		Name = options.Name or "Segmented",
+		Size = UDim2.new(1, 0, 0, height),
+		BackgroundTransparency = 0.35,
+		Theme = { BackgroundColor3 = "SurfaceActive" },
+	}, { Factory.corner("MD") })
+	root:SetAttribute("NoWindowDrag", true)
+
+	local pill = Factory.new("Frame", {
+		Name = "Selection",
+		Position = UDim2.new(0, 2, 0, 2),
+		Size = UDim2.new(1 / count, -4, 1, -4),
+		Visible = false,
+		Parent = root,
+		Theme = { BackgroundColor3 = options.Fill or "ControlHover" },
+	}, { Factory.corner("SM") })
+
+	local api = { Instance = root }
+	local segments = {}
+	local value
+
+	local function paint(animate: boolean)
+		local index
+		for i, item in items do
+			if item.Id == value then
+				index = i
+			end
+		end
+		if index then
+			local goal = { Position = UDim2.new((index - 1) / count, 2, 0, 2) }
+			-- The first placement snaps; after that the selection glides.
+			Animations.tween(pill, goal, if animate and pill.Visible then Theme.Motion.Select else nil)
+		end
+		pill.Visible = index ~= nil
+		for i, segment in segments do
+			segment.active = i == index
+			segment.paint(animate)
+		end
+	end
+
+	for i, item in items do
+		local button = Factory.button({
+			Name = tostring(item.Id),
+			Position = UDim2.new((i - 1) / count, 0, 0, 0),
+			Size = UDim2.new(1 / count, 0, 1, 0),
+			ZIndex = 2,
+			Parent = root,
+		}, {
+			Factory.padding(0, 8),
+			Factory.list(6, true, { HorizontalAlignment = Enum.HorizontalAlignment.Center }),
+		})
+		local icon
+		if item.Icon then
+			icon = Icons.create({ Icon = item.Icon, Color = "TextSecondary" }, 15, { LayoutOrder = 1, Parent = button })
+		end
+		local label = Factory.text({
+			Name = "Label",
+			Text = item.Label,
+			Size = UDim2.fromOffset(0, height),
+			AutomaticSize = Enum.AutomaticSize.X,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			LayoutOrder = 2,
+			Parent = button,
+			Theme = { TextColor3 = "TextSecondary" },
+		}, { Factory.new("UIFlexItem", { FlexMode = Enum.UIFlexMode.Shrink }) })
+
+		local segment = { button = button, active = false, state = "Idle" }
+		function segment.paint(animate: boolean)
+			local token = if segment.state == "Disabled" then "TextDisabled"
+				elseif segment.active or segment.state ~= "Idle" then "TextPrimary"
+				else "TextSecondary"
+			Interact.recolor(label, { TextColor3 = token }, if animate then Theme.Motion.Hover else nil)
+			if icon and animate then
+				Icons.tint(icon, token)
+			end
+		end
+		Interact.watch(button, function(state, animate)
+			segment.state = state
+			segment.paint(animate)
+		end)
+		button.Activated:Connect(function()
+			api.Set(item.Id)
+		end)
+		segments[i] = segment
+	end
+
+	function api.Set(id: any, silent: boolean?)
+		if value == id then
+			return
+		end
+		value = id
+		paint(true)
+		if not silent then
+			Util.safeCall(options.OnChanged, id)
+		end
+	end
+
+	function api.Get(): any
+		return value
+	end
+
+	function api.SetEnabled(id: any, enabled: boolean)
+		for i, item in items do
+			if item.Id == id then
+				segments[i].button.Interactable = enabled
+			end
+		end
+	end
+
+	value = if options.Value ~= nil then options.Value else (items[1] and items[1].Id)
+	paint(false)
+	return api
+end
+
+export type StepperOptions = {
+	Value: number?,
+	Min: number?,
+	Max: number?,
+	Step: number?,
+	Width: number?,
+	Height: number?,
+	OnChanged: ((number) -> ())?,
+}
+
+-- Number field with - and + buttons. The buttons fade at the ends of the range.
+-- Returns { Instance, Field, Minus, Plus, Set(value, silent?), Get(), SetRange(min, max), SetDisabled(disabled) }.
+function Primitives.stepper(options: StepperOptions)
+	local min, max = options.Min or 1, options.Max or 99
+	local step = options.Step or 1
+	local height = options.Height or Primitives.HEIGHT
+
+	local root = Factory.new("Frame", {
+		Name = "Stepper",
+		Size = UDim2.fromOffset(options.Width or 104, height),
+		Theme = { BackgroundColor3 = "SurfaceActive" },
+	}, { Factory.corner("MD") })
+	root:SetAttribute("NoWindowDrag", true)
+
+	local function side(name: string, icon: string, alignment: number): TextButton
+		local button = Factory.button({
+			Name = name,
+			AnchorPoint = Vector2.new(alignment, 0),
+			Position = UDim2.fromScale(alignment, 0),
+			Size = UDim2.fromOffset(height, height),
+			Parent = root,
+			Theme = { BackgroundColor3 = "ControlHover" },
+		}, { Factory.corner("MD") })
+		local glyph = Icons.create({ Icon = icon, Color = "TextSecondary" }, 14, {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Parent = button,
+		})
+		Interact.fill(button, QUIET_ON_FILL)
+		Interact.watch(button, function(state, changed)
+			if changed then
+				Icons.tint(glyph, glyphTint(state))
+			end
+		end)
+		return button
+	end
+	local minus = side("Minus", "minus", 0)
+	local plus = side("Plus", "plus-small", 1)
+
+	local field = Factory.text({
+		ClassName = "TextBox",
+		Name = "Value",
+		Position = UDim2.fromOffset(height, 0),
+		Size = UDim2.new(1, -height * 2, 1, 0),
+		Text = "",
+		TextXAlignment = Enum.TextXAlignment.Center,
+		ClearTextOnFocus = false,
+		TextTruncate = Enum.TextTruncate.None,
+		Parent = root,
+	})
+
+	local api = { Instance = root, Field = field, Minus = minus, Plus = plus, disabled = false }
+	local value = min
+
+	local function render()
+		-- Formatted to the step's decimals, so 0.1 steps never show float noise like 0.30000000000000004.
+		field.Text = Util.format(value, step)
+		minus.Interactable = not api.disabled and value > min
+		plus.Interactable = not api.disabled and value < max
+	end
+
+	local function snap(number: number): number
+		return Util.snap(number, min, max, step)
+	end
+
+	function api.Set(new: any, silent: boolean?)
+		local snapped = snap(tonumber(new) or value)
+		if snapped == value then
+			render()
+			return
+		end
+		value = snapped
+		render()
+		if not silent then
+			Util.safeCall(options.OnChanged, value)
+		end
+	end
+
+	function api.Get(): number
+		return value
+	end
+
+	function api.SetRange(newMin: number, newMax: number, silent: boolean?)
+		min, max = newMin, math.max(newMin, newMax)
+		local snapped = snap(value)
+		if snapped ~= value then
+			api.Set(snapped, silent)
+		else
+			render()
+		end
+	end
+
+	function api.SetDisabled(disabled: boolean)
+		api.disabled = disabled
+		field.TextEditable = not disabled
+		Theme.setTextDisabled(field, disabled)
+		render()
+	end
+
+	minus.Activated:Connect(function()
+		api.Set(value - step)
+	end)
+	plus.Activated:Connect(function()
+		api.Set(value + step)
+	end)
+	field.FocusLost:Connect(function()
+		api.Set(tonumber(field.Text) or value)
+	end)
+
+	value = snap(options.Value or min)
+	render()
+	return api
+end
+
+export type SearchOptions = {
+	Placeholder: string?,
+	Height: number?,
+	Name: string?,
+	OnChanged: ((string) -> ())?,
+	OnSubmit: ((string) -> ())?,
+}
+
+-- Search field with a clear button and a focus ring.
+-- Returns { Instance, Box, Set(text), Get(), Focus() }.
+function Primitives.search(options: SearchOptions?)
+	local config = options or {}
+	local height = config.Height or Primitives.HEIGHT
+
+	local root = Factory.new("Frame", {
+		Name = config.Name or "Search",
+		Size = UDim2.new(1, 0, 0, height),
+		Theme = { BackgroundColor3 = "SurfaceActive" },
+	}, { Factory.corner("MD") })
+	root:SetAttribute("NoWindowDrag", true)
+	local ring = Factory.stroke("Accent", 1)
+	ring.Parent = root
+
+	Icons.create({ Icon = "magnifying-glass", Color = "TextMuted" }, 14, {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 9, 0.5, 0),
+		Parent = root,
+	})
+	local box = Factory.text({
+		ClassName = "TextBox",
+		Name = "Query",
+		Position = UDim2.fromOffset(30, 0),
+		Size = UDim2.new(1, -58, 1, 0),
+		Text = "",
+		PlaceholderText = config.Placeholder or "Search",
+		ClearTextOnFocus = false,
+		TextTruncate = Enum.TextTruncate.None,
+		ClipsDescendants = true,
+		Parent = root,
+		Theme = { PlaceholderColor3 = "TextMuted" },
+	})
+	local clear = Factory.button({
+		Name = "Clear",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -4, 0.5, 0),
+		Size = UDim2.fromOffset(22, 22),
+		Visible = false,
+		Parent = root,
+		Theme = { BackgroundColor3 = "ControlHover" },
+	}, { Factory.round() })
+	Icons.create({ Icon = "x", Color = "TextMuted" }, 13, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Parent = clear,
+	})
+	Interact.fill(clear, QUIET_ON_FILL)
+
+	local api = { Instance = root, Box = box }
+
+	box.Focused:Connect(function()
+		Animations.tween(ring, { Transparency = 0.2 }, Theme.Motion.Hover)
+	end)
+	box.FocusLost:Connect(function(enter)
+		Animations.tween(ring, { Transparency = 1 }, Theme.Motion.Hover)
+		if enter and config.OnSubmit then
+			config.OnSubmit(box.Text)
+		end
+	end)
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		clear.Visible = box.Text ~= ""
+		if config.OnChanged then
+			config.OnChanged(box.Text)
+		end
+	end)
+	clear.Activated:Connect(function()
+		box.Text = ""
+	end)
+
+	function api.Set(text: string)
+		box.Text = text
+	end
+
+	function api.Get(): string
+		return box.Text
+	end
+
+	function api.Focus()
+		box:CaptureFocus()
+	end
+
+	return api
+end
+
+export type MenuItem = {
+	Text: string?,
+	Name: string?,
+	Icon: string?,
+	Danger: boolean?,
+	Disabled: boolean?,
+	Checked: boolean?, -- shows a tick column; false keeps the column but hides the tick
+	Divider: boolean?,
+	Callback: (() -> ())?,
+}
+
+-- Small action menu anchored to a button. Choosing a row closes the menu, then runs its callback.
+-- Returns the popup handle ({ close }).
+function Primitives.menu(popups: any, anchor: GuiObject, items: { MenuItem }, options: { [string]: any }?)
+	local config = options or {}
+	local surface = PopupManager.surface(config.Width or 188, { Name = config.Name or "Menu" })
+	Factory.list(2).Parent = surface
+	Factory.padding(4).Parent = surface
+
+	local popup
+	for i, item in items do
+		if item.Divider then
+			Factory.new("Frame", {
+				Name = "Divider",
+				Size = UDim2.new(1, 0, 0, 1),
+				BackgroundTransparency = 0.4,
+				LayoutOrder = i,
+				Parent = surface,
+				Theme = { BackgroundColor3 = "PaletteDivider" },
+			})
+			continue
+		end
+		local row = Factory.button({
+			Name = item.Name or item.Text or "Item",
+			Size = UDim2.new(1, 0, 0, 30),
+			LayoutOrder = i,
+			Interactable = item.Disabled ~= true,
+			Parent = surface,
+			Theme = { BackgroundColor3 = "PaletteSelected" },
+		}, { Factory.corner("SM") })
+		local tone = if item.Disabled then "TextDisabled" elseif item.Danger then "Danger" else "TextPrimary"
+		local inset = 10
+		if item.Icon or item.Checked ~= nil then
+			local glyph = Icons.create({
+				Icon = if item.Checked ~= nil then "check" else item.Icon,
+				Color = if item.Danger then "Danger" else "TextSecondary",
+			}, 15, {
+				AnchorPoint = Vector2.new(0, 0.5),
+				Position = UDim2.new(0, 9, 0.5, 0),
+				Parent = row,
+			})
+			if item.Checked == false then
+				glyph.Visible = false
+			end
+			inset = 32
+		end
+		Factory.text({
+			Name = "Label",
+			Text = item.Text or "",
+			Position = UDim2.fromOffset(inset, 0),
+			Size = UDim2.new(1, -inset - 8, 1, 0),
+			Parent = row,
+			Theme = { TextColor3 = tone },
+		})
+		Interact.fill(row, MENU_ROW)
+		row.Activated:Connect(function()
+			if popup then
+				popup.close()
+			end
+			Util.safeCall(item.Callback)
+		end)
+	end
+
+	popup = popups:open({
+		content = surface,
+		anchor = anchor,
+		align = config.Align or "right",
+		gap = config.Gap or 6,
+		onClose = config.OnClose,
+	})
+	return popup
+end
+
+return Primitives
+
+end
+
 -- Components/PrioritySelector
 loaders[nodes["Components/PrioritySelector"]] = function(script, require)
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 local PopupManager = require(script.Parent.Parent.Overlays.PopupManager)
 local GuiService = game:GetService("GuiService")
 
 local PrioritySelector = Control.extend("PrioritySelector")
+
+-- Shown under the title when the caller gives no description: nothing else says that position means priority.
+local HINT = "Highest priority first. Select an item to move it."
+-- The position picker lists one row per rank, and scrolls past MAX_ROWS of them.
+local PICKER_WIDTH, ROW, ROW_GAP, MAX_ROWS = 240, 30, 4, 8
+-- Fills get lighter as the pointer engages them. A picker row starts one step up when it is the current rank.
+local RAMP = { "SurfaceHover", "SurfaceActive", "ControlHover", "ControlPress" }
+-- Rank beads: a faint tint of the text colour, so they read lighter on dark fills and darker on light ones.
+local BEAD, BEAD_TINT, BEAD_ACCENT = 20, 0.9, 0.82
+
+-- A round bead holding a rank number; it widens into a pill when the ranks need two digits.
+local function rankBead(parent: Instance, count: number, x: number)
+	local width = math.max(BEAD, #tostring(count) * 7 + 10)
+	local bead = Factory.new("Frame", {
+		Name = "RankBadge", Size = UDim2.fromOffset(width, BEAD), BackgroundTransparency = BEAD_TINT,
+		AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, x, 0.5, 0), Parent = parent,
+		Theme = { BackgroundColor3 = "TextPrimary" },
+	}, { Factory.round() })
+	local label = Factory.text({
+		Name = "Rank", Size = UDim2.fromScale(1, 1), Typography = "SectionHeader", Parent = bead,
+		TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None,
+		Theme = { TextColor3 = "TextSecondary" },
+	})
+	return bead, label, width
+end
+
+-- Accent marks the item being moved (its chip, and its current row in the picker).
+local function paintBead(bead: Frame, label: TextLabel, accent: boolean, duration: number?)
+	Interact.recolor(bead, { BackgroundColor3 = if accent then "Accent" else "TextPrimary" }, duration)
+	Animations.tween(bead, { BackgroundTransparency = if accent then BEAD_ACCENT else BEAD_TINT }, duration)
+	Interact.recolor(label, { TextColor3 = if accent then "Accent" else "TextSecondary" }, duration)
+end
 
 export type Item = { Id: string, Label: string }
 export type Options = {
@@ -2877,6 +5342,9 @@ function PrioritySelector.new(ctx, parent, options: Options)
 		self.titleLabel.FontFace = Theme.Typography.Section.FontFace
 		self.titleLabel.TextSize = Theme.Typography.Section.TextSize
 	end
+	if options.Title ~= nil and options.Description == nil then
+		self.descriptionLabel.Text, self.descriptionLabel.Visible = HINT, true
+	end
 	self.grid = Factory.new("Frame", {
 		Name = "RankChips", Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1,
 		LayoutOrder = 1, Parent = self.widget,
@@ -2895,8 +5363,10 @@ function PrioritySelector.new(ctx, parent, options: Options)
 	self.cleanup:add(function() ctx.store:remove(id) end)
 	self.cleanup:add(ctx.store:observe(id, function(value)
 		if same(value, self.order) then return end
+		local before = self.order
 		self.order = table.clone(value)
 		self:_render()
+		self:_flashMove(before)
 		if not self.silent then Util.safeCall(options.OnChanged or options.Callback, self:GetOrder()) end
 	end))
 	self:_buildItems()
@@ -2915,7 +5385,7 @@ function PrioritySelector:_select(itemId)
 	self:_dismiss(false)
 	self.selectedItemId = itemId
 	self:_buildPicker()
-	self:_render()
+	self:_render(Theme.Motion.Select)
 	self.restoreFocus = nil
 	self.popup = self.ctx.popups:open({
 		content = self.panel, anchor = self.chips[itemId].button, regions = { self.Instance },
@@ -2929,7 +5399,7 @@ function PrioritySelector:_select(itemId)
 			self.pickerCleanup:clean()
 			if self.stopGesture then self.stopGesture() end
 			self.gestureScrolls = nil
-			self:_render()
+			self:_render(Theme.Motion.Select)
 			if restore and self.chips[itemId] and self.chips[itemId].button.Parent then
 				GuiService.SelectedObject = self.chips[itemId].button
 			end
@@ -2971,7 +5441,7 @@ end
 
 function PrioritySelector:_buildPicker()
 	local padding, gap = Theme.get("SpacingMedium"), Theme.get("SpacingSmall")
-	self.panel = PopupManager.surface(220, { Name = "PriorityPositionPicker" })
+	self.panel = PopupManager.surface(PICKER_WIDTH, { Name = "PriorityPositionPicker" })
 	self.panel:SetAttribute("ItemId", self.selectedItemId)
 	self.panel:SetAttribute("NoWindowDrag", true)
 	Factory.padding(padding).Parent = self.panel
@@ -2981,17 +5451,18 @@ function PrioritySelector:_buildPicker()
 		LayoutOrder = 1, Parent = self.panel,
 	})
 	self.panelTitle = Factory.text({
-		Text = "Move to position", Typography = "Description", Size = UDim2.new(1, -32, 1, 0), Parent = header,
-		Theme = { TextColor3 = "TextSecondary" },
+		Text = `Move {self.byId[self.selectedItemId].Label} to…`, Typography = "Section",
+		Size = UDim2.new(1, -34, 1, 0), Parent = header,
 	})
 	self.dismissButton = Factory.button({
 		Name = "DismissPositionPicker", Size = UDim2.fromOffset(28, 28), Selectable = true,
 		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Parent = header,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
-	}, { Factory.corner(Theme.get("RadiusControl") - 1) })
-	Icons.create({ Icon = "x", Color = "TextMuted" }, 12, {
+	}, { Factory.corner("SM") })
+	Icons.create({ Icon = "x", Color = "TextSecondary" }, 14, {
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Parent = self.dismissButton,
 	})
+	Interact.fill(self.dismissButton, Interact.Looks.Quiet, self.pickerCleanup)
 	self:_trackPress(self.dismissButton, self.pickerCleanup)
 	self.pickerCleanup:connect(self.dismissButton.Activated, function(input)
 		if self:_canActivate(input) then self:_dismiss(true) end
@@ -3003,19 +5474,22 @@ function PrioritySelector:_buildPicker()
 		ClipsDescendants = true, LayoutOrder = 2, Parent = self.panel,
 		Theme = { ScrollBarImageColor3 = "TextMuted" },
 	})
+	-- One row per rank, each naming the item that holds it now, so the result of a move is clear before it is made.
 	self.positionLayout = Factory.new("UIGridLayout", {
-		CellSize = UDim2.fromOffset(40, 30), CellPadding = UDim2.fromOffset(gap, gap),
-		SortOrder = Enum.SortOrder.LayoutOrder, Parent = self.positions,
+		CellSize = UDim2.fromOffset(PICKER_WIDTH - padding * 2, ROW), CellPadding = UDim2.fromOffset(0, ROW_GAP),
+		FillDirectionMaxCells = 1, SortOrder = Enum.SortOrder.LayoutOrder, Parent = self.positions,
 	})
 	self.positionButtons = {}
 	for index = 1, #self.order do
 		local position = Factory.button({
 			Name = `Position{index}`, LayoutOrder = index, Selectable = true, Parent = self.positions,
-			BackgroundTransparency = 0, Theme = { BackgroundColor3 = "SurfaceHover" },
-		}, { Factory.corner(Theme.get("RadiusControl") - 1) })
-		local label = Factory.text({
-			Text = string.format("%02d", index), Typography = "Hint", Size = UDim2.fromScale(1, 1),
-			TextXAlignment = Enum.TextXAlignment.Center, Parent = position,
+			BackgroundTransparency = 0, Theme = { BackgroundColor3 = RAMP[1] },
+		}, { Factory.corner("SM") })
+		local bead, label, rankWidth = rankBead(position, #self.order, 6)
+		label.Text = tostring(index)
+		local occupant = Factory.text({
+			Name = "Occupant", Position = UDim2.fromOffset(rankWidth + 14, 0),
+			Size = UDim2.new(1, -rankWidth - 22, 1, 0), Parent = position, Theme = { TextColor3 = "TextSecondary" },
 		})
 		self:_trackPress(position, self.pickerCleanup)
 		self.pickerCleanup:connect(position.Activated, function(input)
@@ -3024,8 +5498,10 @@ function PrioritySelector:_buildPicker()
 				self:_dismiss(true)
 			end
 		end)
-		self.pickerCleanup:connect(position:GetPropertyChangedSignal("GuiState"), function() self:_paintPosition(index) end)
-		self.positionButtons[index] = { button = position, label = label }
+		self.pickerCleanup:connect(position:GetPropertyChangedSignal("GuiState"), function()
+			self:_paintPosition(index, Interact.duration(Interact.state(position)))
+		end)
+		self.positionButtons[index] = { button = position, bead = bead, label = label, occupant = occupant }
 	end
 	self.pickerCleanup:connect(self.ctx.popups.layer:GetPropertyChangedSignal("AbsoluteSize"), function() self:_fitPicker() end)
 	self:_fitPicker()
@@ -3036,20 +5512,14 @@ function PrioritySelector:_fitPicker()
 	local padding, gap = Theme.get("SpacingMedium"), Theme.get("SpacingSmall")
 	local count, scale = #self.order, self.ctx.popups.scale
 	local bounds = self.ctx.popups.layer.AbsoluteSize
-	local preferred = math.max(1, if count <= 4 then count elseif count <= 10 then math.ceil(count / 2) else 5)
-	local desired = math.clamp(preferred * 40 + (preferred - 1) * gap + padding * 2, 200, 260)
-	local width = math.max(1, math.floor(math.min(desired, (bounds.X - 16) / scale)))
-	local inner = math.max(1, width - padding * 2)
-	local columns = math.min(preferred, math.max(1, math.floor((inner + gap) / (40 + gap))))
-	local rows = math.ceil(count / columns)
+	local width = math.max(1, math.floor(math.min(PICKER_WIDTH, (bounds.X - 16) / scale)))
+	local shown = math.min(count, MAX_ROWS)
 	local available = math.max(0, (bounds.Y - 16) / scale - padding * 2 - 28 - gap)
-	local height = math.min(math.min(rows, 3) * 30 + math.max(0, math.min(rows, 3) - 1) * gap, available)
-	self.positions.ScrollingEnabled = height < rows * 30 + math.max(0, rows - 1) * gap
+	local height = math.min(shown * ROW + math.max(0, shown - 1) * ROW_GAP, available)
+	self.positions.ScrollingEnabled = height < count * ROW + math.max(0, count - 1) * ROW_GAP
 	local reserve = if self.positions.ScrollingEnabled then 6 else 0
-	local cell = if count <= 4 then math.min(40, inner) else math.max(1, math.floor((inner - gap * (columns - 1) - reserve) / columns))
 	self.panel.Size = UDim2.fromOffset(width, 0)
-	self.positionLayout.CellSize = UDim2.fromOffset(cell, 30)
-	self.positionLayout.FillDirectionMaxCells = columns
+	self.positionLayout.CellSize = UDim2.fromOffset(math.max(1, width - padding * 2 - reserve), ROW)
 	self.positions.Size = UDim2.new(1, 0, 0, math.floor(height))
 end
 
@@ -3072,81 +5542,128 @@ end
 function PrioritySelector:_buildItems()
 	self.itemCleanup:clean()
 	self.chips = {}
-	local rankWidth = math.max(22, #tostring(#self.items) * 7)
 	for _, item in self.items do
 		local chip = self.itemCleanup:add(Factory.button({
 			Name = item.Id, Selectable = true, Parent = self.grid,
-			BackgroundTransparency = 0, Theme = { BackgroundColor3 = "SurfaceHover" },
-		}, { Factory.corner(Theme.get("RadiusControl") - 1), Factory.padding(0, Theme.get("SpacingMedium")) }))
-		local border = Factory.stroke("Border", 0.6)
+			BackgroundTransparency = 0, Theme = { BackgroundColor3 = RAMP[2] },
+		}, { Factory.corner("MD"), Factory.padding(0, Theme.get("SpacingMedium")) }))
+		-- Opaque, and states only change its colour: a translucent stroke doubles up at the rounded corners.
+		local border = Factory.stroke("Border")
 		border.Parent = chip
-		local badge = Factory.new("Frame", {
-			Name = "RankBadge", Size = UDim2.fromOffset(rankWidth, 22), BackgroundTransparency = 0.25,
-			AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Parent = chip,
-			Theme = { BackgroundColor3 = "SurfaceActive" },
-		}, { Factory.corner(Theme.get("SpacingSmall")) })
-		local rank = Factory.text({
-			Name = "Rank", Size = UDim2.fromScale(1, 1), Typography = "Hint", Parent = badge,
-			TextXAlignment = Enum.TextXAlignment.Center, Theme = { TextColor3 = "TextMuted" },
-		})
+		-- The rank bead tints whatever fill the chip has, so it stays legible on every state of it.
+		local badge, rank, rankWidth = rankBead(chip, #self.items, 0)
 		Factory.text({
-			Text = item.Label, Typography = "Control", Position = UDim2.fromOffset(rankWidth + 8, 0),
-			Size = UDim2.new(1, -rankWidth - 28, 1, 0), Parent = chip,
+			Text = item.Label, Typography = "Control", Position = UDim2.fromOffset(rankWidth + 10, 0),
+			Size = UDim2.new(1, -rankWidth - 30, 1, 0), Parent = chip,
 		})
-		local chevron = Icons.create({ Icon = "chevron-small-down", Color = "TextMuted" }, 12, {
+		-- Up and down together read as "reorder", where a single down chevron read as a plain dropdown.
+		local chevron = Factory.new("Frame", {
+			Name = "Reorder", Size = UDim2.fromOffset(12, 18), BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Parent = chip,
 		})
+		local arrows = {}
+		for half, icon in { "chevron-small-up", "chevron-small-down" } do
+			arrows[half] = Icons.create({ Icon = icon, Color = "TextMuted" }, 12, {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, if half == 1 then -3 else 3),
+				Parent = chevron,
+			})
+		end
 		self:_trackPress(chip)
 		self.itemCleanup:connect(chip.Activated, function(input)
 			if self:_canActivate(input) then self:_select(item.Id) end
 		end)
-		self.itemCleanup:connect(chip:GetPropertyChangedSignal("GuiState"), function() self:_paintChip(item.Id) end)
-		self.chips[item.Id] = { button = chip, rank = rank, border = border, chevron = chevron }
+		self.itemCleanup:connect(chip:GetPropertyChangedSignal("GuiState"), function()
+			self:_paintChip(item.Id, Interact.duration(Interact.state(chip)))
+		end)
+		self.chips[item.Id] = { button = chip, badge = badge, rank = rank, border = border, chevron = chevron, arrows = arrows }
 	end
 	self:_fit()
 	self:_render()
 	if self.disabled then Control.SetDisabled(self, true) end
 end
 
-function PrioritySelector:_paintChip(id)
+-- Idle, hover and press each get their own fill; the chip whose picker is open wears an accent outline.
+function PrioritySelector:_paintChip(id, duration)
 	local chip = self.chips[id]
-	local selected = id == self.selectedItemId
+	local open = id == self.selectedItemId
 	local state = chip.button.GuiState
-	local color = if selected then "SurfaceActive" else "SurfaceHover"
+	local level = 2
 	if not self.disabled then
-		if state == Enum.GuiState.Press then color = "PaletteSelected"
-		elseif state == Enum.GuiState.Hover then color = "SurfaceActive" end
+		if state == Enum.GuiState.Press then level = 4
+		elseif state == Enum.GuiState.Hover then level = 3 end
 	end
-	Theme.bind(chip.button, { BackgroundColor3 = color })
-	Theme.bind(chip.rank, { TextColor3 = if selected then "Accent" else "TextMuted" })
-	chip.border.Transparency = if selected then 0.4 else 0.6
-	chip.chevron.Rotation = if selected then 180 else 0
+	Interact.recolor(chip.button, { BackgroundColor3 = RAMP[level] }, duration)
+	Animations.tween(chip.button, {
+		BackgroundTransparency = if self.disabled then Interact.Looks.Control.Disabled[2] else 0,
+	}, duration)
+	Interact.recolor(chip.border, { Color = if open then "Accent" else "Border" }, duration)
+	paintBead(chip.badge, chip.rank, open, duration)
+	local tone = if open then "Accent" else "TextMuted"
+	for _, arrow in chip.arrows do
+		Interact.recolor(arrow, { TextColor3 = tone }, duration)
+	end
 end
 
-function PrioritySelector:_paintPosition(index)
+function PrioritySelector:_paintPosition(index, duration)
 	local position = self.positionButtons[index]
-	local current = self.selectedItemId and self.order[index] == self.selectedItemId
+	local current = self.selectedItemId ~= nil and self.order[index] == self.selectedItemId
 	local state = position.button.GuiState
-	local color = if current then "SurfaceActive" else "SurfaceHover"
+	local level = if current then 2 else 1
 	if not self.disabled then
-		if state == Enum.GuiState.Press then color = "PaletteSelected"
-		elseif state == Enum.GuiState.Hover then color = "SurfaceActive" end
+		if state == Enum.GuiState.Press then level += 2
+		elseif state == Enum.GuiState.Hover then level += 1 end
 	end
-	Theme.bind(position.button, { BackgroundColor3 = color })
-	Theme.bind(position.label, { TextColor3 = if current then "Accent" else "TextPrimary" })
+	local occupant = self.byId[self.order[index]]
+	position.occupant.Text = if occupant then occupant.Label else ""
+	Interact.recolor(position.button, { BackgroundColor3 = RAMP[level] }, duration)
+	paintBead(position.bead, position.label, current, duration)
+	Interact.recolor(position.occupant, { TextColor3 = if current then "TextPrimary" else "TextSecondary" }, duration)
 end
 
-function PrioritySelector:_render()
+-- A reorder is instant in the grid, so the chip that moved and the chip it displaced light up and ease back.
+function PrioritySelector:_flashMove(before)
+	if Animations.reducedMotion then return end
+	local was = {}
+	for index, id in before do was[id] = index end
+	local mover, distance = nil, 0
+	for index, id in self.order do
+		local delta = math.abs(index - (was[id] or index))
+		if delta > distance then mover, distance = id, delta end
+	end
+	if not mover then return end
+	local displaced = before[table.find(self.order, mover)]
+	-- Deferred so the picker's own dismissal, which repaints every chip, cannot cut the flash short.
+	task.defer(function()
+		if self.destroyed or self.disabled then return end
+		self:_flash(mover, true)
+		if displaced ~= mover then self:_flash(displaced, false) end
+	end)
+end
+
+function PrioritySelector:_flash(id, strong)
+	local chip = id and self.chips[id]
+	if not chip then return end
+	Theme.bind(chip.button, { BackgroundColor3 = RAMP[if strong then 4 else 3] })
+	Theme.bind(chip.border, { Color = "Accent" })
+	if strong then
+		Theme.bind(chip.rank, { TextColor3 = "Accent" })
+		Theme.bind(chip.badge, { BackgroundColor3 = "Accent" })
+		chip.badge.BackgroundTransparency = BEAD_ACCENT
+	end
+	self:_paintChip(id, Theme.Motion.Reorder)
+end
+
+function PrioritySelector:_render(duration)
 	self:_fit()
 	for index, id in self.order do
 		local chip = self.chips and self.chips[id]
 		if chip then
 			chip.button.LayoutOrder = index
-			chip.rank.Text = string.format("%02d", index)
-			self:_paintChip(id)
+			chip.rank.Text = tostring(index)
+			self:_paintChip(id, duration)
 		end
 	end
-	for index in self.positionButtons or {} do self:_paintPosition(index) end
+	for index in self.positionButtons or {} do self:_paintPosition(index, duration) end
 end
 
 function PrioritySelector:GetOrder(): { string }
@@ -3214,6 +5731,90 @@ return PrioritySelector
 
 end
 
+-- Components/Segmented
+loaders[nodes["Components/Segmented"]] = function(script, require)
+local Control = require(script.Parent.Control)
+local Primitives = require(script.Parent.Primitives)
+
+-- Two to five short, mutually exclusive choices, all visible at once (a Dropdown hides them behind a click).
+local Segmented = Control.extend("Segmented")
+Segmented.dimsWhenDisabled = true
+
+local HEIGHT = 28
+-- Default width per segment; fits about eight characters. Width overrides the whole control.
+local SEGMENT = 72
+
+-- Options: { "A", "B" } or { { Value = any, Label = string?, Icon = string? } }.
+local function entries(options: { any }): { { Id: any, Label: string, Icon: string? } }
+	local list = {}
+	for _, item in options do
+		local value = if type(item) == "table" then item.Value else item
+		assert(value ~= nil, "Segmented options need a Value")
+		local label = if type(item) == "table" and item.Label ~= nil then item.Label else tostring(value)
+		table.insert(list, { Id = value, Label = label, Icon = if type(item) == "table" then item.Icon else nil })
+	end
+	return list
+end
+
+function Segmented.new(ctx, parent, options)
+	local items = entries(options.Options or {})
+	assert(#items >= 2 and #items <= 5, "Segmented needs two to five Options")
+	assert(options.Width == nil or (type(options.Width) == "number" and options.Width > 0), "Width must be a positive number")
+	local self = setmetatable(Control.new(ctx, parent, options), Segmented)
+	self.items = items
+
+	-- The flag is read first so the selection starts where it belongs instead of gliding there on creation.
+	local choices
+	self:bind(self:normalize(options.Default), function(value)
+		if choices then
+			choices.Set(value, true)
+		end
+	end)
+	choices = Primitives.segmented({
+		Name = "Choices",
+		Options = items,
+		Value = self:GetValue(),
+		Height = HEIGHT,
+		OnChanged = function(value)
+			self:SetValue(value)
+		end,
+	})
+	choices.Instance.Size = UDim2.fromOffset(options.Width or #items * SEGMENT, HEIGHT)
+	choices.Instance.LayoutOrder = 1
+	choices.Instance.Parent = self.widget
+	self.choices = choices
+
+	local labels = {}
+	for _, item in items do
+		table.insert(labels, item.Label)
+	end
+	self:register(`segmented choice option {table.concat(labels, " ")}`)
+	return self
+end
+
+function Segmented:normalize(value)
+	for _, item in self.items do
+		if item.Id == value then
+			return value
+		end
+	end
+	return self.items[1].Id
+end
+
+function Segmented:stateText(): string?
+	local value = self:GetValue()
+	for _, item in self.items do
+		if item.Id == value then
+			return item.Label
+		end
+	end
+	return nil
+end
+
+return Segmented
+
+end
+
 -- Components/Slider
 loaders[nodes["Components/Slider"]] = function(script, require)
 local Core = script.Parent.Parent.Core
@@ -3221,12 +5822,17 @@ local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 
 local TRACK_WIDTH = 150
+-- The rail is 4px, but the whole 28px band is draggable.
+local HIT_HEIGHT = 28
+local THUMB, THUMB_HOVER, THUMB_ACTIVE = 16, 18, 20
 
 local Slider = Control.extend("Slider")
+Slider.dimsWhenDisabled = true
 
 function Slider.new(ctx, parent, options)
 	local min, max = options.Min or 0, options.Max or 100
@@ -3237,23 +5843,27 @@ function Slider.new(ctx, parent, options)
 	local self = setmetatable(Control.new(ctx, parent, options), Slider)
 	self.min, self.max, self.step = min, max, step
 
+	-- Grows to fit long suffixes ("100 studs") instead of truncating them.
 	local value = Factory.text({
 		Name = "Value",
 		TextXAlignment = Enum.TextXAlignment.Right,
-		Size = UDim2.fromOffset(44, 20),
+		Size = UDim2.fromOffset(0, 20),
+		AutomaticSize = Enum.AutomaticSize.X,
+		TextTruncate = Enum.TextTruncate.None,
 		LayoutOrder = 1,
 		Parent = self.widget,
 		Theme = { TextColor3 = "TextSecondary" },
-	})
+	}, { Factory.new("UISizeConstraint", { MinSize = Vector2.new(36, 20) }) })
 
 	local hit = Factory.button({
 		Name = "Track",
-		Size = UDim2.fromOffset(TRACK_WIDTH, 20),
+		Size = UDim2.fromOffset(options.Width or TRACK_WIDTH, HIT_HEIGHT),
 		LayoutOrder = 2,
 		Parent = self.widget,
 	})
 
 	local rail = Factory.new("Frame", {
+		Name = "Rail",
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromScale(0, 0.5),
 		Size = UDim2.new(1, 0, 0, 4),
@@ -3262,26 +5872,38 @@ function Slider.new(ctx, parent, options)
 	}, { Factory.corner(2) })
 
 	local fill = Factory.new("Frame", {
+		Name = "Fill",
 		Size = UDim2.fromScale(0, 1),
 		Parent = rail,
 		Theme = { BackgroundColor3 = options.Color or "Accent" },
 	}, { Factory.corner(2) })
 
 	local thumb = Factory.new("Frame", {
+		Name = "Thumb",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0, 0.5),
-		Size = UDim2.fromOffset(14, 14),
+		Size = UDim2.fromOffset(THUMB, THUMB),
 		Parent = hit,
 		Theme = { BackgroundColor3 = "Knob" },
-	}, { Factory.corner(7), Factory.stroke("Border", 0.3) })
+	}, { Factory.round(), Factory.stroke("Shadow", 0.8) })
+	self.thumb = thumb
+	-- The thumb stays opaque when disabled (see SetDisabled); a see-through thumb would show the rail behind it.
+	Interact.own(thumb)
 
 	local dragging = false
 	local function render(v: number)
 		local alpha = (v - min) / (max - min)
-		local duration = if dragging then 0 else Theme.Motion.Toggle
+		local duration = if dragging then nil else Theme.Motion.Toggle
 		Animations.tween(fill, { Size = UDim2.fromScale(alpha, 1) }, duration)
 		Animations.tween(thumb, { Position = UDim2.fromScale(alpha, 0.5) }, duration)
 		value.Text = Util.format(v, step) .. suffix
+	end
+
+	local pointer = "Idle"
+	local function sizeThumb(animate: boolean)
+		local size = if dragging then THUMB_ACTIVE elseif pointer == "Hover" or pointer == "Press" then THUMB_HOVER else THUMB
+		Animations.tween(thumb, { Size = UDim2.fromOffset(size, size) }, if animate then Theme.Motion.Hover else nil)
+		Interact.recolor(value, { TextColor3 = if dragging then "TextPrimary" else "TextSecondary" }, if animate then Theme.Motion.Hover else nil)
 	end
 
 	self:bind(Util.snap(options.Default or min, min, max, step), render)
@@ -3291,16 +5913,22 @@ function Slider.new(ctx, parent, options)
 		self:SetValue(min + alpha * (max - min))
 	end
 
+	Interact.watch(hit, function(state, animate)
+		pointer = state
+		sizeThumb(animate)
+	end, self.cleanup)
+
 	self.cleanup:connect(hit.InputBegan, function(input)
 		if self.disabled or not Input.isPointer(input) then
 			return
 		end
 		if self.stopDrag then self.stopDrag() end
 		dragging = true
-		Animations.tween(thumb, { Size = UDim2.fromOffset(16, 16) }, Theme.Motion.Hover)
+		sizeThumb(true)
 		self.stopDrag = Input.drag(input, fromPoint, function()
 			dragging = false
-			Animations.tween(thumb, { Size = UDim2.fromOffset(14, 14) }, Theme.Motion.Hover)
+			self.stopDrag = nil
+			sizeThumb(true)
 		end)
 	end)
 	self.cleanup:add(function()
@@ -3311,6 +5939,11 @@ function Slider.new(ctx, parent, options)
 
 	self:register("slider number")
 	return self
+end
+
+function Slider:SetDisabled(disabled: boolean)
+	Control.SetDisabled(self, disabled)
+	Theme.bind(self.thumb, { BackgroundColor3 = if disabled then "TextDisabled" else "Knob" })
 end
 
 function Slider:normalize(value)
@@ -3325,67 +5958,176 @@ return Slider
 
 end
 
+-- Components/Stepper
+loaders[nodes["Components/Stepper"]] = function(script, require)
+local Core = script.Parent.Parent.Core
+local Factory = require(Core.Factory)
+local Util = require(Core.Util)
+local Control = require(script.Parent.Control)
+local Primitives = require(script.Parent.Primitives)
+
+-- An exact number with - and + buttons, for counts where a slider is too coarse. The field also accepts typing.
+local Stepper = Control.extend("Stepper")
+Stepper.dimsWhenDisabled = true
+
+function Stepper.new(ctx, parent, options)
+	local min, max = options.Min or 0, options.Max or 10
+	assert(type(min) == "number" and type(max) == "number" and max > min, "Stepper Max must be greater than Min")
+	local step = options.Step or 1
+	assert(type(step) == "number" and step > 0, "Stepper Step must be a positive number")
+	local self = setmetatable(Control.new(ctx, parent, options), Stepper)
+	self.min, self.max, self.step = min, max, step
+
+	-- The flag is read first so the field starts at the saved value.
+	local stepper
+	self:bind(self:normalize(options.Default or min), function(value)
+		if stepper then
+			stepper.Set(value, true)
+		end
+	end)
+	stepper = Primitives.stepper({
+		Value = self:GetValue(),
+		Min = min,
+		Max = max,
+		Step = step,
+		Width = options.Width,
+		OnChanged = function(value)
+			self:SetValue(value)
+		end,
+	})
+	stepper.Instance.LayoutOrder = 1
+	stepper.Instance.Parent = self.widget
+	self.stepper = stepper
+
+	if options.Suffix then
+		Factory.text({
+			Name = "Suffix",
+			Text = options.Suffix,
+			Size = UDim2.fromOffset(0, 20),
+			AutomaticSize = Enum.AutomaticSize.X,
+			TextTruncate = Enum.TextTruncate.None,
+			LayoutOrder = 2,
+			Parent = self.widget,
+			Theme = { TextColor3 = "TextSecondary" },
+		})
+	end
+
+	self:register("stepper number count")
+	return self
+end
+
+function Stepper:normalize(value)
+	return Util.snap(tonumber(value) or self.min, self.min, self.max, self.step)
+end
+
+-- Control dims the row; the stepper also locks its buttons and field, and frees them by range when enabled.
+function Stepper:SetDisabled(disabled: boolean)
+	Control.SetDisabled(self, disabled)
+	self.stepper.SetDisabled(disabled)
+end
+
+function Stepper:stateText(): string
+	local suffix = if self.options.Suffix then ` {self.options.Suffix}` else ""
+	return Util.format(self:GetValue(), self.step) .. suffix
+end
+
+return Stepper
+
+end
+
 -- Components/Toggle
 loaders[nodes["Components/Toggle"]] = function(script, require)
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
+local Interact = require(Core.Interact)
 local Control = require(script.Parent.Control)
 
 local WIDTH, HEIGHT, KNOB = 34, 20, 16
+-- While held, the knob stretches toward the side it is about to travel to.
+local STRETCH = 5
 
 local Toggle = Control.extend("Toggle")
 
 -- Bare switch, reused by card headers. Returns the button and a render(on) function.
 function Toggle.switch(colors: { On: any?, Off: any? }?)
 	local onToken = colors and colors.On or "Accent"
-	local offToken = colors and colors.Off or "SurfaceActive"
+	local offToken = colors and colors.Off or "SwitchOff"
 
 	local track = Factory.button({
 		Name = "Switch",
 		Size = UDim2.fromOffset(WIDTH, HEIGHT),
 		BackgroundTransparency = 0,
 		Theme = { BackgroundColor3 = offToken },
-	}, { Factory.corner(HEIGHT // 2) })
+	}, { Factory.round() })
 
 	local knob = Factory.new("Frame", {
+		Name = "Knob",
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 2, 0.5, 0),
 		Size = UDim2.fromOffset(KNOB, KNOB),
 		Parent = track,
 		Theme = { BackgroundColor3 = "Knob" },
-	}, { Factory.corner(KNOB // 2) })
+	}, {
+		Factory.round(),
+		-- A hairline keeps the white knob readable on a light track.
+		Factory.stroke("Shadow", 0.86),
+	})
 
+	Interact.own(knob)
+
+	local value = false
 	local first = true
-	local function render(on: boolean)
-		local duration = if first then 0 else Theme.Motion.Toggle
-		first = false
-		local old = track.BackgroundColor3
-		Theme.bind(track, { BackgroundColor3 = if on then onToken else offToken })
-		local target = track.BackgroundColor3
-		track.BackgroundColor3 = old
-		Animations.tween(track, { BackgroundColor3 = target }, duration)
+	local state = "Idle"
+
+	local function layout(duration: number?)
+		local width = if state == "Press" then KNOB + STRETCH else KNOB
 		Animations.tween(knob, {
-			Position = if on then UDim2.new(1, -KNOB - 2, 0.5, 0) else UDim2.new(0, 2, 0.5, 0),
+			Size = UDim2.fromOffset(width, KNOB),
+			Position = if value then UDim2.new(1, -width - 2, 0.5, 0) else UDim2.new(0, 2, 0.5, 0),
 		}, duration, Enum.EasingStyle.Quart)
 	end
+
+	local function render(on: boolean)
+		local duration = if first then nil else Theme.Motion.Toggle
+		first = false
+		value = on == true
+		Interact.recolor(track, { BackgroundColor3 = if value then onToken else offToken }, duration)
+		layout(duration)
+	end
+
+	Interact.watch(track, function(current, animate)
+		state = current
+		local duration = if animate then Interact.duration(current) else nil
+		Animations.tween(track, {
+			BackgroundTransparency = if current == "Disabled" then 0.55 elseif current == "Hover" then 0.12 else 0,
+		}, duration)
+		Animations.tween(knob, { BackgroundTransparency = if current == "Disabled" then 0.4 else 0 }, duration)
+		if animate then
+			layout(duration)
+		end
+	end)
+
 	return track, render
 end
 
 function Toggle.new(ctx, parent, options)
-	local self = setmetatable(Control.new(ctx, parent, options), Toggle)
+	-- The whole row is the hit target; the switch itself is only 34x20.
+	local self = setmetatable(Control.new(ctx, parent, options, false, true), Toggle)
 
 	local track, render = Toggle.switch({ On = options.OnColor, Off = options.OffColor })
 	track.Parent = self.widget
 	self.track = track
 
 	self:bind(options.Default == true, render)
-	self.cleanup:connect(track.Activated, function()
+	local function flip()
 		if not self.disabled then
 			self:SetValue(not self:GetValue())
 		end
-	end)
+	end
+	self.cleanup:connect(track.Activated, flip)
+	self.cleanup:connect(self.Instance.Activated, flip)
 
 	self:register("toggle switch")
 	return self
@@ -3408,16 +6150,22 @@ loaders[nodes["Components/UpdateLog"]] = function(script, require)
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Control = require(script.Parent.Control)
+local Button = require(script.Parent.Button)
+local Display = require(script.Parent.Display)
 local Icons = require(Core.Icons)
 
 local UpdateLog = Control.extend("UpdateLog")
+-- { label, colour token }. The label is written out, so the colour never carries the meaning alone.
 local STATUS = {
-	added = { "Added", "+", "UpdateAdded" },
-	fixed = { "Fixed", "~", "UpdateFixed" },
-	removed = { "Removed", "−", "UpdateRemoved" },
+	added = { "Added", "UpdateAdded" },
+	fixed = { "Fixed", "UpdateFixed" },
+	removed = { "Removed", "UpdateRemoved" },
 }
+-- Every type badge is as wide as the longest label, so entry text lines up in one column.
+local MARKER_WIDTH = 60
 
 export type Entry = { Id: number, Type: string, Text: string }
 export type Options = {
@@ -3441,7 +6189,8 @@ function UpdateLog.new(ctx, parent, options: Options)
 	local self = setmetatable(Control.new(ctx, parent, { LayoutOrder = options.LayoutOrder }, true), UpdateLog)
 	self.options, self.limit = options, limit
 	self.entries, self.rows, self.sequence = {}, {}, 0
-	self.expanded = false
+	-- revealAll trails expanded while the list eases shut: the extra rows stay until they are clipped away.
+	self.expanded, self.revealAll = false, false
 	self.rowCleanup = self.cleanup:add(Cleanup.new())
 	self.Instance.Name = options.Id or "UpdateLog"
 	self.Instance:SetAttribute("NoWindowDrag", true)
@@ -3455,12 +6204,9 @@ function UpdateLog.new(ctx, parent, options: Options)
 		Text = options.Title or "Update Logs", Typography = "Section", Size = UDim2.fromScale(0, 1),
 		AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 1, Parent = header,
 	}, { Factory.new("UIFlexItem", { FlexMode = Enum.UIFlexMode.Shrink }) })
-	self.countLabel = Factory.text({
-		Name = "Count", Typography = "Hint", Size = UDim2.fromOffset(0, 18),
-		AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None,
-		BackgroundTransparency = 0.4, LayoutOrder = 2, Parent = header,
-		Theme = { TextColor3 = "TextSecondary", BackgroundColor3 = "SurfaceActive" },
-	}, { Factory.corner(5), Factory.padding(0, 5) })
+	self.countBadge = Display.badge("0")
+	self.countBadge.Name, self.countBadge.LayoutOrder, self.countBadge.Parent = "Count", 2, header
+	self.countLabel = self.countBadge:FindFirstChild("Label")
 	Factory.new("Frame", {
 		Size = UDim2.fromScale(0, 1), BackgroundTransparency = 1, LayoutOrder = 3, Parent = header,
 	}, { Factory.fill() })
@@ -3469,34 +6215,28 @@ function UpdateLog.new(ctx, parent, options: Options)
 		AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 4, Parent = header,
 		Theme = { TextColor3 = "TextMuted" },
 	}, { Factory.new("UISizeConstraint", { MaxSize = Vector2.new(150, math.huge) }) })
-	self.expandButton = Factory.button({
-		Name = "ExpandUpdates", Size = UDim2.fromOffset(76, 28), LayoutOrder = 5,
-		Selectable = true, Parent = header, Theme = { BackgroundColor3 = "SurfaceHover" },
-	}, { Factory.corner(Theme.get("RadiusControl") - 1) })
-	self.expandLabel = Factory.text({
-		Text = "View all", Typography = "Hint", Size = UDim2.new(1, -16, 1, 0),
-		TextXAlignment = Enum.TextXAlignment.Center, Parent = self.expandButton,
-		Theme = { TextColor3 = "TextSecondary" },
-	})
-	Icons.create({ Icon = "chevron-small-right", Color = "TextMuted" }, 12, {
-		Name = "Chevron", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5),
-		Parent = self.expandButton,
+	self.expandButton, self.expandLabel = Button.make({ Text = "View all", Variant = "Ghost", LayoutOrder = 5 })
+	self.expandButton.Name, self.expandButton.Selectable, self.expandButton.Parent = "ExpandUpdates", true, header
+	-- Points right while collapsed and down while open, like a card's disclosure chevron.
+	self.chevron = Icons.create({ Icon = "chevron-small-down", Color = "TextSecondary" }, 14, {
+		Name = "Chevron", Rotation = -90, LayoutOrder = 3, Parent = self.expandButton,
 	})
 	self.cleanup:connect(self.expandButton.Activated, function()
 		if not self.disabled then self:SetExpanded(not self.expanded) end
 	end)
-	self.cleanup:connect(self.expandButton.MouseEnter, function()
-		if not self.disabled then self.expandButton.BackgroundTransparency = 0 end
-	end)
-	self.cleanup:connect(self.expandButton.MouseLeave, function() self.expandButton.BackgroundTransparency = 1 end)
 	Factory.new("Frame", {
 		Name = "HeaderDivider", Size = UDim2.new(1, 0, 0, 1), BackgroundTransparency = 0.6,
 		LayoutOrder = 2, Parent = self.widget, Theme = { BackgroundColor3 = "Border" },
 	})
 	self.list = Factory.new("Frame", {
 		Name = "Entries", Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1, LayoutOrder = 3, Parent = self.widget,
-	}, { Factory.list(0) })
+		BackgroundTransparency = 1, ClipsDescendants = true, LayoutOrder = 3, Parent = self.widget,
+	})
+	self.listLayout = Factory.list(0)
+	self.listLayout.Parent = self.list
+	self.cleanup:connect(self.listLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+		if self.measured then self.measured(self.listLayout.AbsoluteContentSize.Y / self.ctx.scale()) end
+	end)
 	self.empty = Factory.text({
 		Text = "No updates yet.", Typography = "Description", Size = UDim2.new(1, 0, 0, 34),
 		Parent = self.list, Theme = { TextColor3 = "TextMuted" },
@@ -3505,16 +6245,20 @@ function UpdateLog.new(ctx, parent, options: Options)
 	return self
 end
 
+function UpdateLog:_showRows()
+	for index, row in self.rows do
+		row.Visible = self.revealAll or index <= self.limit
+	end
+end
+
 function UpdateLog:_refresh()
 	local count = #self.entries
-	for index, row in self.rows do
-		row.Visible = self.expanded or index <= self.limit
-	end
+	self:_showRows()
 	self.empty.Visible = count == 0
 	self.expandButton.Visible = self.options.Expandable ~= false and count > self.limit
 	self.expandLabel.Text = if self.expanded then "Show less" else "View all"
 	self.countLabel.Text = tostring(count)
-	self.countLabel.Visible = count > 0
+	self.countBadge.Visible, self.countLabel.Visible = count > 0, count > 0
 	local metadata = {}
 	for _, key in { "Version", "Date" } do
 		if self.options[key] and self.options[key] ~= "" then table.insert(metadata, self.options[key]) end
@@ -3523,34 +6267,86 @@ function UpdateLog:_refresh()
 	self.metadata.Visible = #metadata > 0
 end
 
+-- Eases the list to a height. `settle` runs when this ease finishes, unless a newer one replaced it.
+function UpdateLog:_ease(height: number, settle: () -> ())
+	local step = {}
+	self.easeStep = step
+	local function done()
+		if self.easeStep == step then settle() end
+	end
+	local tween = Animations.tween(self.list, { Size = UDim2.new(1, 0, 0, height) }, Theme.Motion.Expand)
+	if tween then
+		tween.Completed:Once(done)
+	else
+		done()
+	end
+end
+
+-- Entries wrap, so heights are measured rather than computed: the list eases between its laid-out heights
+-- and goes back to sizing itself once it gets there.
+function UpdateLog:_layoutList(animate: boolean)
+	local list = self.list
+	local token = {}
+	self.layoutToken = token
+	self.measured = nil
+	local function settle()
+		if self.layoutToken ~= token or self.destroyed then return end
+		self.measured = nil
+		self.revealAll = self.expanded
+		self:_showRows()
+		list.AutomaticSize = Enum.AutomaticSize.Y
+		list.Size = UDim2.fromScale(1, 0)
+	end
+	-- With nothing beyond the preview there is no height to travel.
+	if not animate or Animations.reducedMotion or #self.rows <= self.limit then
+		settle()
+		return
+	end
+	local scale = self.ctx.scale()
+	list.AutomaticSize = Enum.AutomaticSize.None
+	list.Size = UDim2.new(1, 0, 0, list.AbsoluteSize.Y / scale)
+	if self.expanded then
+		-- The rows being revealed have no height until the layout runs again, so the ease starts when it reports them.
+		local started = false
+		self.revealAll = true
+		self.measured = function(height)
+			started = true
+			self:_ease(height, settle)
+		end
+		task.delay(Theme.Motion.Expand, function()
+			if not started then settle() end
+		end)
+	else
+		-- Closing ends flush with the last previewed row; the rows below it are hidden once they are clipped away.
+		local last = self.rows[self.limit]
+		self:_ease((last.AbsolutePosition.Y + last.AbsoluteSize.Y - list.AbsolutePosition.Y) / scale, settle)
+	end
+end
+
 function UpdateLog:_row(parent, entry, cleanup)
 	local status = STATUS[entry.Type]
+	-- Rows are information, not actions: no hover state, and they grow to show the whole entry.
 	local row = cleanup:add(Factory.new("Frame", {
-		Name = `Entry{entry.Id}`, Size = UDim2.new(1, 0, 0, 34),
+		Name = `Entry{entry.Id}`, Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1, LayoutOrder = entry.Id, Parent = parent,
-		Theme = { BackgroundColor3 = "SurfaceHover" },
-	}, {
-		Factory.list(8, true), Factory.padding(6, 0),
-	}))
+	}, { Factory.padding(7, 0) }))
 	row:SetAttribute("EntryId", entry.Id)
 	row:SetAttribute("Status", status[1])
 	local marker = Factory.new("Frame", {
-		Name = "Marker", Size = UDim2.fromOffset(22, 22), BackgroundTransparency = 0.9,
-		LayoutOrder = 1, Parent = row, Theme = { BackgroundColor3 = status[3] },
-	}, { Factory.corner(6) })
+		Name = "Marker", Size = UDim2.fromOffset(MARKER_WIDTH, 20), BackgroundTransparency = 0.84,
+		Parent = row, Theme = { BackgroundColor3 = status[2] },
+	}, { Factory.corner("SM") })
 	Factory.text({
-		Name = "Symbol", Text = status[2], Typography = "Control", Size = UDim2.fromScale(1, 1),
-		TextXAlignment = Enum.TextXAlignment.Center, Parent = marker,
-		Theme = { TextColor3 = status[3] },
+		Name = "Symbol", Text = status[1], Typography = "Hint", Size = UDim2.fromScale(1, 1),
+		TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.None, Parent = marker,
+		Theme = { TextColor3 = status[2] },
 	})
 	Factory.text({
 		Name = "Description", Text = entry.Text, Typography = "Control",
-		Size = UDim2.fromScale(0, 1), TextWrapped = false, RichText = false,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		LayoutOrder = 2, Parent = row, Theme = { TextColor3 = "UpdateText" },
-	}, { Factory.fill() })
-	cleanup:connect(row.MouseEnter, function() row.BackgroundTransparency = 0.6 end)
-	cleanup:connect(row.MouseLeave, function() row.BackgroundTransparency = 1 end)
+		Position = UDim2.fromOffset(MARKER_WIDTH + 10, 0), Size = UDim2.new(1, -MARKER_WIDTH - 10, 0, 20),
+		AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, RichText = false,
+		TextTruncate = Enum.TextTruncate.None, Parent = row, Theme = { TextColor3 = "UpdateText" },
+	})
 	return row
 end
 
@@ -3581,10 +6377,12 @@ end
 
 function UpdateLog:Clear()
 	assert(not self.destroyed, "UpdateLog is destroyed")
-	self:SetExpanded(false)
+	self.expanded = false
+	Animations.tween(self.chevron, { Rotation = -90 })
 	self.rowCleanup:clean()
 	table.clear(self.entries)
 	table.clear(self.rows)
+	self:_layoutList(false)
 	self:_refresh()
 end
 
@@ -3599,12 +6397,22 @@ function UpdateLog:SetExpanded(expanded: boolean)
 	assert(not self.destroyed, "UpdateLog is destroyed")
 	assert(type(expanded) == "boolean", "Expanded must be a boolean")
 	if expanded and self.disabled then return end
-	self.expanded = expanded
+	if self.expanded ~= expanded then
+		self.expanded = expanded
+		Animations.tween(self.chevron, { Rotation = if expanded then 0 else -90 }, Theme.Motion.Expand)
+		self:_layoutList(true)
+	end
 	self:_refresh()
 end
 
 function UpdateLog:IsExpanded(): boolean
 	return self.expanded
+end
+
+function UpdateLog:SetDisabled(disabled: boolean)
+	Control.SetDisabled(self, disabled)
+	-- The button fades through its own disabled look instead of only greying its label.
+	self.expandButton.Interactable = not disabled
 end
 
 function UpdateLog:SetTitle(title: string)
@@ -3639,7 +6447,14 @@ local function cancel(inst: Instance, goal: { [string]: any })
 	end
 end
 
-function Animations.tween(inst: Instance, goal: { [string]: any }, duration: number?, style: Enum.EasingStyle?): Tween?
+-- A newer tween on the same property always wins; no duration (or reduced motion) applies the goal at once.
+function Animations.tween(
+	inst: Instance,
+	goal: { [string]: any },
+	duration: number?,
+	style: Enum.EasingStyle?,
+	direction: Enum.EasingDirection?
+): Tween?
 	cancel(inst, goal)
 	if Animations.reducedMotion or not duration or duration <= 0 then
 		for prop, value in goal do
@@ -3650,7 +6465,7 @@ function Animations.tween(inst: Instance, goal: { [string]: any }, duration: num
 
 	local tween = TweenService:Create(
 		inst,
-		TweenInfo.new(duration, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		TweenInfo.new(duration, style or Enum.EasingStyle.Quint, direction or Enum.EasingDirection.Out),
 		goal
 	)
 	local props = running[inst] or {}
@@ -3672,6 +6487,35 @@ function Animations.spin(inst: GuiObject): () -> ()
 	return function()
 		tween:Cancel()
 		inst.Rotation = 0
+	end
+end
+
+-- Breathes between the current values and `goal` until the returned function is called, which restores the start.
+function Animations.loop(inst: Instance, goal: { [string]: any }, period: number?): () -> ()
+	if Animations.reducedMotion then
+		return function() end
+	end
+	cancel(inst, goal)
+	local start = {}
+	for prop in goal do
+		start[prop] = inst[prop]
+	end
+	local tween = TweenService:Create(
+		inst,
+		TweenInfo.new(period or 0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+		goal
+	)
+	tween:Play()
+	local stopped = false
+	return function()
+		if stopped then
+			return
+		end
+		stopped = true
+		tween:Cancel()
+		for prop, value in start do
+			inst[prop] = value
+		end
 	end
 end
 
@@ -3897,8 +6741,16 @@ function Factory.button(props: { [string]: any }?, children: { Instance }?): Tex
 	return Factory.new("TextButton", merged, children)
 end
 
-function Factory.corner(radius: number): UICorner
+-- radius: pixels, or a corner-scale name ("XS" | "SM" | "MD" | "LG" | "XL" | "Card" | "Control" | "Window").
+function Factory.corner(radius: number | string): UICorner
+	if type(radius) == "string" then
+		radius = Theme.get("Radius" .. radius)
+	end
 	return Factory.new("UICorner", { CornerRadius = UDim.new(0, radius) })
+end
+
+function Factory.round(): UICorner
+	return Factory.new("UICorner", { CornerRadius = UDim.new(1, 0) })
 end
 
 function Factory.stroke(token: any?, transparency: number?): UIStroke
@@ -3908,6 +6760,20 @@ function Factory.stroke(token: any?, transparency: number?): UIStroke
 		Transparency = transparency or 0,
 		Theme = { Color = token or "Border" },
 	})
+end
+
+-- Glass edge: a hairline that catches light along the top and dims down the sides (theme token GlassRim, a
+-- ColorSequence from top to bottom). Opaque on purpose: Roblox draws a stroke's rounded corners over the ends
+-- of its straight edges, so a translucent stroke doubles up at every corner and the corners glow.
+function Factory.rim(): UIStroke
+	local stroke = Factory.new("UIStroke", {
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Thickness = 1,
+		-- White, so the gradient's colours show as they are.
+		Color = Color3.fromRGB(255, 255, 255),
+	})
+	Factory.new("UIGradient", { Rotation = 90, Parent = stroke, Theme = { Color = "GlassRim" } })
+	return stroke
 end
 
 function Factory.padding(top: number, right: number?, bottom: number?, left: number?): UIPadding
@@ -3989,6 +6855,8 @@ Icons.Aliases = {
 	check = "check-small",
 	clear = "circle-x",
 	workspace = "three-stacked-squares-tilted",
+	-- Builder Icons has no bare "play"; without this the glyph renders empty.
+	play = "play-large",
 }
 
 function Icons.name(icon: string): string
@@ -4226,6 +7094,149 @@ return Input
 
 end
 
+-- Core/Interact
+loaders[nodes["Core/Interact"]] = function(script, require)
+local Theme = require(script.Parent.Theme)
+local Factory = require(script.Parent.Factory)
+local Animations = require(script.Parent.Animations)
+
+-- One vocabulary for pointer feedback: every interactive surface is Idle, Hover, Press or Disabled.
+-- GuiState covers mouse and touch alike, so controls never wire MouseEnter/MouseLeave by hand.
+local Interact = {}
+
+export type State = "Idle" | "Hover" | "Press" | "Disabled"
+export type Look = { any } -- { colorToken, backgroundTransparency? }
+
+-- Instances whose look is driven by a painter. Generic "dim when disabled" passes leave these alone.
+Interact.painted = setmetatable({}, { __mode = "k" })
+
+function Interact.own(inst: Instance)
+	Interact.painted[inst] = true
+end
+
+function Interact.state(button: GuiObject): State
+	if button.Interactable == false then
+		return "Disabled"
+	end
+	local state = button.GuiState
+	if state == Enum.GuiState.Press then
+		return "Press"
+	elseif state == Enum.GuiState.Hover then
+		return "Hover"
+	elseif state == Enum.GuiState.NonInteractable then
+		return "Disabled"
+	end
+	return "Idle"
+end
+
+function Interact.duration(state: State): number?
+	return if state == "Press" then Theme.Motion.Press else Theme.Motion.Hover
+end
+
+-- Rebinds theme tokens and eases from the colour on screen to the new one, so theme switches stay correct.
+function Interact.recolor(inst: Instance, map: { [string]: any }, duration: number?)
+	local from = {}
+	for prop in map do
+		from[prop] = inst[prop]
+	end
+	Theme.bind(inst, map)
+	local goal = {}
+	for prop in map do
+		goal[prop] = inst[prop]
+	end
+	if duration and duration > 0 and not Animations.reducedMotion then
+		for prop in map do
+			inst[prop] = from[prop]
+		end
+	end
+	-- Always routed through tween so an older colour tween on the same property is cancelled.
+	Animations.tween(inst, goal, duration)
+end
+
+-- paint(state, animate) runs now and on every state change. Returns a disconnect function.
+function Interact.watch(button: GuiObject, paint: (State, boolean) -> (), cleanup: any?): () -> ()
+	Interact.painted[button] = true
+	local function update()
+		paint(Interact.state(button), true)
+	end
+	local stateChanged = button:GetPropertyChangedSignal("GuiState"):Connect(update)
+	local interactableChanged = button:GetPropertyChangedSignal("Interactable"):Connect(update)
+	paint(Interact.state(button), false)
+	local function stop()
+		stateChanged:Disconnect()
+		interactableChanged:Disconnect()
+	end
+	if cleanup then
+		cleanup:add(stop)
+	end
+	return stop
+end
+
+-- looks: { Idle = { "Token", alpha }, Hover = ..., Press = ..., Disabled = ... }; missing states fall back to Idle.
+-- `target` paints another instance than the one being watched (a row painting its highlight, say).
+function Interact.fill(button: GuiObject, looks: { [string]: Look }, cleanup: any?, target: GuiObject?): () -> ()
+	local surface = target or button
+	Interact.painted[surface] = true
+	return Interact.watch(button, function(state, animate)
+		local look = looks[state] or looks.Idle
+		local duration = if animate then Interact.duration(state) else nil
+		Interact.recolor(surface, { BackgroundColor3 = look[1] }, duration)
+		Animations.tween(surface, { BackgroundTransparency = look[2] or 0 }, duration)
+	end, cleanup)
+end
+
+-- Dips the button while it is held. The UIScale is returned so callers can parent or reuse it.
+function Interact.press(button: GuiObject, amount: number?, cleanup: any?): UIScale
+	local scale = Factory.new("UIScale", { Parent = button })
+	Interact.watch(button, function(state, animate)
+		Animations.tween(
+			scale,
+			{ Scale = if state == "Press" then amount or 0.97 else 1 },
+			if animate then Interact.duration(state) else nil,
+			Enum.EasingStyle.Quad
+		)
+	end, cleanup)
+	return scale
+end
+
+-- Standard looks, so every filled control and every quiet row reacts the same way.
+Interact.Looks = {
+	Control = {
+		Idle = { "SurfaceActive", 0 },
+		Hover = { "ControlHover", 0 },
+		Press = { "ControlPress", 0 },
+		Disabled = { "SurfaceActive", 0.55 },
+	},
+	Quiet = {
+		Idle = { "SurfaceHover", 1 },
+		Hover = { "SurfaceHover", 0 },
+		Press = { "SurfaceActive", 0 },
+		Disabled = { "SurfaceHover", 1 },
+	},
+	Row = {
+		Idle = { "SurfaceHover", 1 },
+		Hover = { "SurfaceHover", 0.45 },
+		Press = { "SurfaceHover", 0.1 },
+		Disabled = { "SurfaceHover", 1 },
+	},
+	Accent = {
+		Idle = { "Accent", 0 },
+		Hover = { "AccentHover", 0 },
+		Press = { "AccentPress", 0 },
+		Disabled = { "Accent", 0.6 },
+	},
+	Danger = {
+		Idle = { "Danger", 0 },
+		Hover = { "DangerHover", 0 },
+		Press = { "DangerPress", 0 },
+		Disabled = { "Danger", 0.6 },
+	},
+}
+
+return Interact
+
+end
+
 -- Core/Registry
 loaders[nodes["Core/Registry"]] = function(script, require)
 local Registry = {}
@@ -4366,6 +7377,130 @@ function Registry:search(query: string, limit: number?): { Entry }
 end
 
 return Registry
+
+end
+
+-- Core/Shadow
+loaders[nodes["Core/Shadow"]] = function(script, require)
+local Theme = require(script.Parent.Theme)
+local Factory = require(script.Parent.Factory)
+local Animations = require(script.Parent.Animations)
+
+-- Soft drop shadow built from stacked translucent frames, so it needs no image asset.
+-- The layers live in a host that covers exactly the surface they belong to; the surface draws over
+-- their centre, leaving a halo that is densest at the edge and falls off towards `Spread`.
+local Shadow = {}
+Shadow.__index = Shadow
+
+export type Options = {
+	Radius: number?, -- corner radius of the surface casting the shadow
+	Spread: number?, -- how far the halo reaches, in pixels
+	Layers: number?,
+	OffsetY: number?, -- pushes the shadow down so the surface reads as lifted
+	Strength: number?, -- multiplier on the theme's ShadowAlpha
+	-- Halo only outside the surface's edge, for glass: a filled shadow would show through it and dull it.
+	-- An outline halo cannot be offset without a gap at the lifted edge, so OffsetY is ignored.
+	Outline: boolean?,
+}
+
+Shadow.Presets = {
+	Small = { Spread = 10, Layers = 4, OffsetY = 3, Strength = 0.75 },
+	Medium = { Spread = 22, Layers = 6, OffsetY = 7, Strength = 1 },
+	Large = { Spread = 34, Layers = 7, OffsetY = 12, Strength = 1.1 },
+}
+
+-- host: a frame laid over the surface's bounds. It must not clip its descendants.
+function Shadow.new(host: GuiObject, options: Options?)
+	local config = options or {}
+	local spread = config.Spread or 22
+	local count = math.max(1, config.Layers or 6)
+	local radius = config.Radius or 12
+	-- All layers overlap at the surface edge, where their opacities compound to the peak. Layer i (outermost
+	-- first) carries a share of it: filled layers share it equally; outline layers carry more the closer they
+	-- sit to the edge, so the halo fades to nothing in steps too small to read as rings.
+	local total = count * (count + 1) / 2
+	local function layerOpacities(): { number }
+		local peak = math.clamp((Theme.get("ShadowAlpha") or 0.4) * (config.Strength or 1), 0, 0.9)
+		local out = {}
+		for i = 1, count do
+			out[i] = 1 - (1 - peak) ^ (if config.Outline then i / total else 1 / count)
+		end
+		return out
+	end
+	local opacities = layerOpacities()
+
+	-- paints[i] is the instance and property that carry layer i's opacity.
+	local self = setmetatable({ layers = {}, paints = {}, opacities = opacities, visible = true }, Shadow)
+	-- Light and dark themes cast shadows of different weight.
+	self.unsubscribe = Theme.onChanged(function()
+		self.opacities = layerOpacities()
+		if self.visible then
+			self:setVisible(true)
+		end
+	end)
+	for i = 1, count do
+		local opacity = opacities[i]
+		if config.Outline then
+			-- Evenly spaced bands, one per layer; the weighting above shapes the falloff.
+			local reach = spread * (count - i + 1) / count
+			-- Strokes sit outside the layer's border, so the surface's own area stays clear.
+			local stroke = Factory.new("UIStroke", {
+				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+				Thickness = math.max(1, math.round(reach)),
+				Transparency = 1 - opacity,
+				Theme = { Color = "Shadow" },
+			})
+			self.layers[i] = Factory.new("Frame", {
+				Name = "ShadowLayer",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Interactable = false,
+				Parent = host,
+			}, { Factory.corner(radius), stroke })
+			self.paints[i] = { stroke, "Transparency" }
+		else
+			-- Squaring the step packs the layers near the edge, which gives a natural, fast falloff.
+			local reach = spread * ((count - i + 1) / count) ^ 2
+			local grow = math.round(reach * 2)
+			self.layers[i] = Factory.new("Frame", {
+				Name = "ShadowLayer",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.new(0.5, 0, 0.5, config.OffsetY or math.round(spread * 0.3)),
+				Size = UDim2.new(1, grow, 1, grow),
+				BackgroundTransparency = 1 - opacity,
+				Interactable = false,
+				Parent = host,
+				Theme = { BackgroundColor3 = "Shadow" },
+			}, { Factory.corner(radius + math.round(reach)) })
+			self.paints[i] = { self.layers[i], "BackgroundTransparency" }
+		end
+	end
+	return self
+end
+
+-- Fades the whole shadow in or out. Returns the tween of the last layer, if one is running.
+function Shadow:setVisible(visible: boolean, duration: number?): Tween?
+	self.visible = visible
+	local tween
+	for i, paint in self.paints do
+		tween = Animations.tween(paint[1], { [paint[2]] = if visible then 1 - self.opacities[i] else 1 }, duration, Enum.EasingStyle.Quad)
+	end
+	return tween
+end
+
+function Shadow:Destroy()
+	if self.unsubscribe then
+		self.unsubscribe()
+		self.unsubscribe = nil
+	end
+	for _, layer in self.layers do
+		layer:Destroy()
+	end
+	table.clear(self.layers)
+	table.clear(self.paints)
+end
+
+return Shadow
 
 end
 
@@ -4547,9 +7682,15 @@ Theme.Typography = {
 	Navigation = { FontFace = Theme.Fonts.Medium, TextSize = 14 },
 	Feature = { FontFace = Theme.Fonts.Medium, TextSize = 14 },
 	Section = { FontFace = Theme.Fonts.Medium, TextSize = 13 },
+	-- Group captions sit above their rows, so they are smaller and quieter than a row title.
+	SectionHeader = { FontFace = Theme.Fonts.SemiBold, TextSize = 12 },
 	Control = { FontFace = Theme.Fonts.Regular, TextSize = 13 },
 	Description = { FontFace = Theme.Fonts.Regular, TextSize = 12 },
 	Hint = { FontFace = Theme.Fonts.Medium, TextSize = 11 },
+	-- Status pills and counts: tinted text at 11px Medium renders thin and soft, so badges sit a step heavier.
+	Badge = { FontFace = Theme.Fonts.SemiBold, TextSize = 12 },
+	-- Captions above a field (compact dropdown grids); 12px keeps them crisp where 11px blurred.
+	Label = { FontFace = Theme.Fonts.Medium, TextSize = 12 },
 	Search = { FontFace = Theme.Fonts.Regular, TextSize = 14 },
 }
 
@@ -4563,6 +7704,24 @@ Theme.Motion = {
 	Popup = 0.18,
 	Notify = 0.22,
 	Minimize = 0.25,
+	Press = 0.09,
+	Fade = 0.14,
+	Reorder = 0.24,
+}
+
+-- Glass: BackgroundTransparency of each frosted layer while a window is Acrylic. Window and Sidebar are
+-- relative to the window's BackgroundTransparency at its default; panes sit on the window; overlays float
+-- over content that the blur cannot reach, so they stay nearly solid to keep text behind them out of the way.
+Theme.Glass = {
+	Window = 0.2,
+	Sidebar = 0.42,
+	Pane = 0.36,
+	Tile = 0.3,
+	Selection = 0.3,
+	Overlay = 0.06,
+	-- The narrow layout slides the sidebar over the page, where see-through glass would show page text.
+	Drawer = 0.04,
+	Sheen = 0.93,
 }
 
 local Dark = {
@@ -4574,6 +7733,18 @@ local Dark = {
 	Border = Color3.fromRGB(60, 60, 64),
 	Shadow = Color3.fromRGB(0, 0, 0),
 	Sheen = Color3.fromRGB(255, 255, 255),
+	-- Light-catching edge of glass surfaces, top to bottom (see Factory.rim). Solid colours: a translucent
+	-- stroke shows bright spots at its rounded corners.
+	GlassRim = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(116, 116, 122)),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(56, 56, 61)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(70, 70, 75)),
+	}),
+
+	-- Filled controls rest on SurfaceActive and get lighter as the pointer engages them.
+	ControlHover = Color3.fromRGB(62, 62, 66),
+	ControlPress = Color3.fromRGB(74, 74, 79),
+	SwitchOff = Color3.fromRGB(58, 58, 62),
 
 	TextPrimary = Color3.fromRGB(245, 245, 247),
 	TextSecondary = Color3.fromRGB(178, 178, 184),
@@ -4581,13 +7752,25 @@ local Dark = {
 	TextDisabled = Color3.fromRGB(111, 111, 119),
 
 	Accent = Color3.fromRGB(110, 168, 255),
+	AccentHover = Color3.fromRGB(136, 185, 255),
+	AccentPress = Color3.fromRGB(90, 146, 232),
 	Success = Color3.fromRGB(48, 209, 88),
 	Warning = Color3.fromRGB(255, 159, 10),
 	Danger = Color3.fromRGB(255, 69, 58),
+	DangerHover = Color3.fromRGB(255, 98, 88),
+	DangerPress = Color3.fromRGB(222, 56, 46),
 	UpdateAdded = Color3.fromRGB(96, 202, 139),
 	UpdateFixed = Color3.fromRGB(239, 164, 94),
 	UpdateRemoved = Color3.fromRGB(240, 120, 121),
 	UpdateText = Color3.fromRGB(219, 219, 224),
+	-- Item rarity, as games conventionally colour it (Auto Play unit lists and thumbnails).
+	RarityCommon = Color3.fromRGB(160, 160, 168),
+	RarityUncommon = Color3.fromRGB(96, 202, 139),
+	RarityRare = Color3.fromRGB(96, 160, 255),
+	RarityEpic = Color3.fromRGB(176, 124, 255),
+	RarityLegendary = Color3.fromRGB(255, 184, 64),
+	RarityMythic = Color3.fromRGB(255, 92, 128),
+	RaritySecret = Color3.fromRGB(90, 226, 216),
 
 	Palette = Color3.fromRGB(27, 27, 29),
 	PaletteBorder = Color3.fromRGB(69, 69, 72),
@@ -4595,16 +7778,29 @@ local Dark = {
 	PaletteDivider = Color3.fromRGB(54, 54, 56),
 	PalettePlaceholder = Color3.fromRGB(146, 146, 151),
 	Knob = Color3.fromRGB(255, 255, 255),
-	OnAccent = Color3.fromRGB(255, 255, 255),
+	-- Text on an Accent fill. The dark theme's accent is a light blue that white text reads poorly on (about
+	-- 2.4:1), so it carries deep navy instead (about 7:1). Danger fills stay saturated and keep white text.
+	OnAccent = Color3.fromRGB(6, 28, 66),
+	OnDanger = Color3.fromRGB(255, 255, 255),
 	Scrim = Color3.fromRGB(0, 0, 0),
 
 	RadiusWindow = 22,
 	RadiusCard = 12,
 	RadiusControl = 9,
+	-- Corner scale: XS chips and markers, SM menu rows and badges, MD controls, LG panels, XL dialogs.
+	RadiusXS = 4,
+	RadiusSM = 6,
+	RadiusMD = 8,
+	RadiusLG = 12,
+	RadiusXL = 16,
 
 	SpacingSmall = 6,
 	SpacingMedium = 12,
 	SpacingLarge = 18,
+
+	ControlHeight = 28,
+	-- Peak opacity of a floating surface's drop shadow.
+	ShadowAlpha = 0.46,
 }
 
 local Light = setmetatable({
@@ -4614,35 +7810,72 @@ local Light = setmetatable({
 	SurfaceHover = Color3.fromRGB(240, 240, 242),
 	SurfaceActive = Color3.fromRGB(226, 226, 229),
 	Border = Color3.fromRGB(212, 212, 216),
+	-- White along the top, settling to the light border grey down the sides.
+	GlassRim = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(214, 214, 220)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(226, 226, 231)),
+	}),
 
+	ControlHover = Color3.fromRGB(216, 216, 220),
+	ControlPress = Color3.fromRGB(203, 203, 208),
+	SwitchOff = Color3.fromRGB(198, 198, 204),
+
+	-- Muted text stays readable on white (about 5:1); disabled text is deliberately fainter than it.
 	TextPrimary = Color3.fromRGB(28, 28, 30),
 	TextSecondary = Color3.fromRGB(99, 99, 104),
-	TextMuted = Color3.fromRGB(142, 142, 147),
-	TextDisabled = Color3.fromRGB(142, 142, 147),
+	TextMuted = Color3.fromRGB(110, 110, 116),
+	TextDisabled = Color3.fromRGB(174, 174, 180),
 
 	Accent = Color3.fromRGB(0, 122, 255),
+	AccentHover = Color3.fromRGB(36, 142, 255),
+	AccentPress = Color3.fromRGB(0, 104, 222),
 	Success = Color3.fromRGB(40, 167, 69),
 	Warning = Color3.fromRGB(230, 140, 0),
 	Danger = Color3.fromRGB(230, 57, 47),
+	DangerHover = Color3.fromRGB(240, 82, 72),
+	DangerPress = Color3.fromRGB(204, 44, 35),
 	UpdateAdded = Color3.fromRGB(28, 121, 72),
 	UpdateFixed = Color3.fromRGB(155, 79, 24),
 	UpdateRemoved = Color3.fromRGB(183, 45, 45),
 	UpdateText = Color3.fromRGB(28, 28, 30),
+	-- Darker rarity shades keep the labels readable on white.
+	RarityCommon = Color3.fromRGB(110, 110, 118),
+	RarityUncommon = Color3.fromRGB(28, 140, 72),
+	RarityRare = Color3.fromRGB(0, 104, 220),
+	RarityEpic = Color3.fromRGB(124, 60, 214),
+	RarityLegendary = Color3.fromRGB(176, 112, 0),
+	RarityMythic = Color3.fromRGB(206, 36, 76),
+	RaritySecret = Color3.fromRGB(0, 138, 132),
 
 	Palette = Color3.fromRGB(252, 252, 253),
 	PaletteBorder = Color3.fromRGB(208, 208, 212),
 	PaletteSelected = Color3.fromRGB(230, 230, 233),
 	PaletteDivider = Color3.fromRGB(212, 212, 216),
 	PalettePlaceholder = Color3.fromRGB(115, 115, 122),
+	-- The light theme's accent is a saturated blue, where white text reads best.
+	OnAccent = Color3.fromRGB(255, 255, 255),
+
+	ShadowAlpha = 0.24,
 }, { __index = Dark })
 
 Theme.Presets = { Dark = Dark, Light = Light }
 Theme.name = "Dark"
 
 local current = Dark
+-- Session-wide tokens laid over whichever preset is active (Theme.setAccent); they survive theme switches.
+local overrides = {}
 local bindings = {}
 local listeners = {}
 local disabledText = setmetatable({}, { __mode = "k" })
+
+local function lookup(token)
+	local value = overrides[token]
+	if value ~= nil then
+		return value
+	end
+	return current[token]
+end
 
 local function resolve(token)
 	if type(token) == "function" then
@@ -4651,15 +7884,27 @@ local function resolve(token)
 	if typeof(token) == "Color3" then
 		return token
 	end
-	return current[token]
+	return lookup(token)
 end
 
 local function apply(inst, prop, token)
-	inst[prop] = if prop == "TextColor3" and disabledText[inst] then current.TextDisabled else resolve(token)
+	inst[prop] = if prop == "TextColor3" and disabledText[inst] then lookup("TextDisabled") else resolve(token)
+end
+
+-- Re-applies every binding and tells listeners, after the preset or an override changes.
+local function refresh()
+	for inst, map in bindings do
+		for prop, token in map do
+			apply(inst, prop, token)
+		end
+	end
+	for _, fn in table.clone(listeners) do
+		fn()
+	end
 end
 
 function Theme.get(token: string): any
-	return current[token]
+	return lookup(token)
 end
 
 -- map: { Property = "Token" | () -> "Token" | Color3 }
@@ -4720,14 +7965,34 @@ function Theme.set(name: string)
 	assert(preset, `Unknown theme "{name}"`)
 	current = preset
 	Theme.name = name
-	for inst, map in bindings do
-		for prop, token in map do
-			apply(inst, prop, token)
-		end
+	refresh()
+end
+
+-- One accent for every theme this session, with hover and press shades derived from it; nil restores each
+-- theme's own accent.
+-- WCAG relative luminance, to pick the text colour that stays readable on an accent fill.
+local function luminance(color: Color3): number
+	local function channel(value: number): number
+		return if value <= 0.03928 then value / 12.92 else ((value + 0.055) / 1.055) ^ 2.4
 	end
-	for _, fn in table.clone(listeners) do
-		fn()
+	return 0.2126 * channel(color.R) + 0.7152 * channel(color.G) + 0.0722 * channel(color.B)
+end
+
+function Theme.setAccent(color: Color3?)
+	if color == nil then
+		overrides.Accent, overrides.AccentHover, overrides.AccentPress, overrides.OnAccent = nil, nil, nil, nil
+	else
+		assert(typeof(color) == "Color3", "Accent must be a Color3")
+		overrides.Accent = color
+		overrides.AccentHover = color:Lerp(Color3.new(1, 1, 1), 0.16)
+		overrides.AccentPress = color:Lerp(Color3.new(0, 0, 0), 0.14)
+		-- Navy on light accents, white on dark ones: whichever contrasts more with this fill.
+		local navy = Color3.fromRGB(6, 28, 66)
+		local onNavy = (luminance(color) + 0.05) / (luminance(navy) + 0.05)
+		local onWhite = 1.05 / (luminance(color) + 0.05)
+		overrides.OnAccent = if onNavy >= onWhite then navy else Color3.new(1, 1, 1)
 	end
+	refresh()
 end
 
 return Theme
@@ -4806,8 +8071,10 @@ local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
 local Cleanup = require(Core.Cleanup)
+local Shadow = require(Core.Shadow)
 
 local HEADER, FOOTER, ROW, GAP, PAD = 52, 30, 42, 2, 6
+local RADIUS = 16
 local MOTION = 0.16
 
 local CommandPalette = {}
@@ -4931,15 +8198,20 @@ function CommandPalette:open(initial: string?)
 		BackgroundTransparency = 1,
 		Active = true,
 	})
+	-- Sits behind the surface in the same wrapper, so it tracks the palette as its height changes.
+	local shadow = cleanup:add(Shadow.new(position, {
+		Radius = RADIUS, Spread = 40, Layers = 7, OffsetY = 16, Strength = 1.15,
+	}))
 	local surface = Factory.new("Frame", {
 		Name = "CommandPalette",
 		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 0.03,
+		BackgroundTransparency = Theme.Glass.Overlay,
 		ClipsDescendants = true,
 		Active = true,
+		ZIndex = 2,
 		Parent = position,
 		Theme = { BackgroundColor3 = "Palette" },
-	}, { Factory.corner(15), Factory.stroke("PaletteBorder", 0.2) })
+	}, { Factory.corner(RADIUS), Factory.stroke("PaletteBorder") })
 	session.surface = surface
 
 	Icons.create({ Icon = "magnifying-glass", Color = "TextSecondary" }, 18, {
@@ -4970,7 +8242,7 @@ function CommandPalette:open(initial: string?)
 		BackgroundTransparency = 0,
 		Parent = surface,
 		Theme = { TextColor3 = "TextSecondary", BackgroundColor3 = "SurfaceHover" },
-	}, { Factory.corner(5) })
+	}, { Factory.corner("XS") })
 	Factory.new("Frame", {
 		Position = UDim2.fromOffset(0, HEADER),
 		Size = UDim2.new(1, 0, 0, 1),
@@ -5058,7 +8330,7 @@ function CommandPalette:open(initial: string?)
 				Size = UDim2.new(1, -PAD * 2, 0, ROW),
 				Parent = list,
 				Theme = { BackgroundColor3 = "PaletteSelected" },
-			}, { Factory.corner(8) })
+			}, { Factory.corner("MD") })
 			Icons.create(Icons.spec(entry.icon), 18, { Position = UDim2.fromOffset(12, 12), Parent = row })
 			Factory.text({
 				Name = "Title",
@@ -5098,7 +8370,7 @@ function CommandPalette:open(initial: string?)
 		end
 		if #session.results == 0 then
 			session.rows[1] = Factory.text({
-				Text = "No matching features",
+				Text = if query.Text == "" then "Nothing to search yet" else `No results for "{query.Text}"`,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				Position = UDim2.fromOffset(PAD, PAD),
 				Size = UDim2.new(1, -PAD * 2, 0, ROW),
@@ -5122,8 +8394,9 @@ function CommandPalette:open(initial: string?)
 			group = Factory.new("CanvasGroup", {
 				Size = UDim2.fromScale(1, 1),
 				BackgroundTransparency = 1,
+				ZIndex = 2,
 				Parent = position,
-			}, { Factory.corner(15) })
+			}, { Factory.corner(RADIUS) })
 			surface.Parent = group
 		end
 		return group
@@ -5163,6 +8436,7 @@ function CommandPalette:open(initial: string?)
 			end
 			local fade = fadeGroup()
 			Animations.tween(dim, { BackgroundTransparency = 1 }, MOTION)
+			shadow:setVisible(false, MOTION)
 			local tween = Animations.tween(fade, { GroupTransparency = 1 }, MOTION)
 			cleanup:connect(tween.Completed, function(state)
 				if state == Enum.PlaybackState.Completed then session.finish() end
@@ -5171,6 +8445,8 @@ function CommandPalette:open(initial: string?)
 	})
 	if not Animations.reducedMotion then
 		local fade = fadeGroup()
+		shadow:setVisible(false)
+		shadow:setVisible(true, MOTION)
 		fade.GroupTransparency = 1
 		fade.Position = UDim2.fromOffset(0, 8)
 		Animations.tween(fade, { Position = UDim2.new() }, MOTION)
@@ -5218,13 +8494,40 @@ export type Options = {
 	ConfirmText: string?,
 	CancelText: string?,
 	Destructive: boolean?,
+	WindowLocal: boolean?,
 	OnConfirm: (() -> ())?,
 	OnCancel: (() -> ())?,
 }
 
 function Dialog.confirm(popups, within: GuiObject, options: Options)
 	local surface = PopupManager.surface(360, { Name = "Dialog" })
-	surface:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, 15)
+	local layer, dimmer, place
+	local blocked = {}
+	if options.WindowLocal then
+		local zIndex = 1
+		for _, child in within:GetChildren() do
+			if child:IsA("GuiObject") then
+				zIndex = math.max(zIndex, child.ZIndex + 1)
+				blocked[child] = child.Interactable
+				child.Interactable = false
+			end
+		end
+		layer = Factory.new("Frame", { Name = "WindowModalLayer", Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1, ZIndex = zIndex, Parent = within })
+		layer:SetAttribute("NoWindowDrag", true)
+		local corner = within:FindFirstChildOfClass("UICorner")
+		dimmer = Factory.new("Frame", { Name = "WindowDimmer", Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 1, Parent = layer },
+			{ Factory.new("UICorner", { CornerRadius = if corner then corner.CornerRadius else UDim.new(0, Theme.get("RadiusWindow")) }) })
+		-- The window already supplies UIScale; relative geometry follows movement and resizing.
+		surface.Size = UDim2.new(1, -24, 0, 0)
+		Factory.new("UISizeConstraint", { MaxSize = Vector2.new(360, math.huge), Parent = surface })
+		place = function()
+			surface.AnchorPoint = Vector2.new(0.5, 0.5)
+			surface.Position = UDim2.fromScale(0.5, 0.5)
+		end
+	end
+	surface:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(0, 16)
 	Factory.list(6).Parent = surface
 	Factory.padding(18).Parent = surface
 
@@ -5277,7 +8580,8 @@ function Dialog.confirm(popups, within: GuiObject, options: Options)
 
 	local confirm = Button.make({
 		Text = options.ConfirmText or "Confirm",
-		Variant = if options.Destructive then "Destructive" else "Primary",
+		-- A destructive confirmation is the one place a filled red button belongs.
+		Variant = if options.Destructive then "Danger" else "Primary",
 		LayoutOrder = 2,
 	})
 	confirm.Parent = actions
@@ -5290,7 +8594,19 @@ function Dialog.confirm(popups, within: GuiObject, options: Options)
 		within = within,
 		placement = "center",
 		modal = true,
+		layer = layer,
+		backdrop = dimmer,
+		scale = if options.WindowLocal then 1 else nil,
+		place = place,
+		shadow = "Large",
+		radius = 16,
 		onClose = function()
+			if layer then
+				layer:Destroy()
+				for child, interactable in blocked do
+					if child.Parent == within then child.Interactable = interactable end
+				end
+			end
 			if not decided then
 				decided = true
 				Util.safeCall(options.OnCancel)
@@ -5311,6 +8627,7 @@ local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Cleanup = require(Core.Cleanup)
 local Util = require(Core.Util)
 
@@ -5378,6 +8695,7 @@ function Notifications:notify(options: Options)
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Position = UDim2.fromOffset(WIDTH + 24, 0),
+		BackgroundTransparency = Theme.Glass.Overlay,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		Parent = slot,
@@ -5393,7 +8711,13 @@ function Notifications:notify(options: Options)
 		Factory.padding(12, 14),
 	})
 
-	Icons.create({ Icon = kind[1], Color = kind[2] }, 18, { Position = UDim2.fromOffset(0, 1), Parent = card })
+	local glyph = Icons.create({ Icon = kind[1], Color = kind[2] }, 18, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(9, 10),
+		Parent = card,
+	})
+	-- The icon lands a beat after the card, so the kind of message registers.
+	local glyphScale = Factory.new("UIScale", { Scale = if Animations.reducedMotion then 1 else 0.6, Parent = glyph })
 	local text = Factory.new("Frame", {
 		Position = UDim2.fromOffset(28, 0),
 		Size = UDim2.new(1, -52, 0, 0),
@@ -5421,12 +8745,30 @@ function Notifications:notify(options: Options)
 		})
 	end
 
+	local duration = options.Duration or 4
+	-- Drains while the toast is on screen, so it is clear when it will leave by itself.
+	local timer
+	if duration > 0 and not Animations.reducedMotion then
+		timer = Factory.new("Frame", {
+			Name = "Timer",
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0, 0, 1, 7),
+			Size = UDim2.new(1, 0, 0, 2),
+			BackgroundTransparency = 0.45,
+			Parent = card,
+			Theme = { BackgroundColor3 = kind[2] },
+		}, { Factory.corner(1) })
+	end
+
 	local closed = false
+	-- Bumped whenever the countdown is paused, restarted or retired, so stale timers do nothing.
+	local countdown = 0
 	local function close()
 		if closed then
 			return
 		end
 		closed = true
+		countdown += 1
 		local index = table.find(self.active, close)
 		if index then
 			table.remove(self.active, index)
@@ -5469,17 +8811,53 @@ function Notifications:notify(options: Options)
 	end
 
 	local closeButton = Factory.button({
+		Name = "Close",
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.fromOffset(18, 18),
+		Position = UDim2.new(1, 3, 0, -3),
+		Size = UDim2.fromOffset(24, 24),
 		Parent = card,
-	})
+		Theme = { BackgroundColor3 = "SurfaceHover" },
+	}, { Factory.corner("SM") })
 	Icons.create({ Icon = "x", Color = "TextMuted" }, 14, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Parent = closeButton,
 	})
+	Interact.fill(closeButton, Interact.Looks.Quiet)
 	closeButton.Activated:Connect(close)
+
+	-- The countdown waits while the pointer rests on the toast, then resumes with what was left.
+	local remaining, startedAt = duration, nil
+	local function resume()
+		if closed or duration <= 0 or startedAt then
+			return
+		end
+		countdown += 1
+		local mine = countdown
+		startedAt = os.clock()
+		if timer then
+			Animations.tween(timer, { Size = UDim2.new(0, 0, 0, 2) }, remaining, Enum.EasingStyle.Linear)
+		end
+		task.delay(remaining, function()
+			if mine == countdown then
+				close()
+			end
+		end)
+	end
+	local function pause()
+		if closed or not startedAt then
+			return
+		end
+		countdown += 1
+		remaining = math.max(0.6, remaining - (os.clock() - startedAt))
+		startedAt = nil
+		if timer then
+			-- Re-applying the current size cancels the running tween and holds the bar where it is.
+			Animations.tween(timer, { Size = timer.Size })
+		end
+	end
+	card.MouseEnter:Connect(pause)
+	card.MouseLeave:Connect(resume)
 
 	task.defer(function()
 		if closed then
@@ -5488,6 +8866,7 @@ function Notifications:notify(options: Options)
 		local height = math.round(card.AbsoluteSize.Y / math.max(self.uiScale.Scale, 0.01))
 		local tween = Animations.tween(slot, { Size = UDim2.new(1, 0, 0, height) }, Theme.Motion.Notify)
 		Animations.tween(card, { Position = UDim2.fromOffset(0, 0) }, Theme.Motion.Notify, Enum.EasingStyle.Quint)
+		Animations.tween(glyphScale, { Scale = 1 }, Theme.Motion.Notify + 0.12, Enum.EasingStyle.Back)
 		local function fit()
 			if not closed then
 				slot.AutomaticSize = Enum.AutomaticSize.Y
@@ -5506,10 +8885,7 @@ function Notifications:notify(options: Options)
 		self.active[1]()
 	end
 
-	local duration = options.Duration or 4
-	if duration > 0 then
-		task.delay(duration, close)
-	end
+	resume()
 	return close
 end
 
@@ -5533,8 +8909,13 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Input = require(Core.Input)
 local Cleanup = require(Core.Cleanup)
+local Shadow = require(Core.Shadow)
 
 local MARGIN = 8
+-- While a popup fades it sits in a CanvasGroup this much larger on every side, so its 1px outline is not clipped.
+local FADE_PAD = 2
+-- A popup starts slightly small and grows to size; it shrinks back the same amount as it leaves.
+local POP = 0.97
 
 local PopupManager = {}
 PopupManager.__index = PopupManager
@@ -5566,6 +8947,8 @@ export type Options = {
 	group: string?,
 	regions: { GuiObject }?,
 	policy: Policy?,
+	shadow: ("Small" | "Medium" | "Large" | false)?, -- drop shadow preset; false for none
+	radius: number?, -- corner radius of the content, so the shadow follows it
 }
 
 function PopupManager.new(gui: ScreenGui)
@@ -5649,7 +9032,14 @@ function PopupManager:_place(popup)
 
 	x = math.clamp(x, MARGIN, math.max(MARGIN, bounds.X - size.X - MARGIN))
 	y = math.clamp(y, MARGIN, math.max(MARGIN, bounds.Y - size.Y - MARGIN))
-	frame.Position = UDim2.fromOffset(math.round(x), math.round(y))
+	local fade = popup.fade
+	if fade then
+		-- Mid-fade the popup rides inside its fade group, which is what gets positioned.
+		fade.Position = UDim2.fromOffset(math.round(x) - FADE_PAD, math.round(y) - FADE_PAD)
+		fade.Size = UDim2.fromOffset(size.X + FADE_PAD * 2, size.Y + FADE_PAD * 2)
+	else
+		frame.Position = UDim2.fromOffset(math.round(x), math.round(y))
+	end
 end
 
 function PopupManager:open(options: Options)
@@ -5697,11 +9087,14 @@ function PopupManager:open(options: Options)
 	local layer = options.layer or self.layer
 	popup.layer = layer
 	local parent = layer
+	-- Later popups (a dropdown inside an inspector) and their shadows stack above earlier ones.
+	local depth = #self.stack * 2
+	local scrim
 	if popup.modal then
-		local scrim = cleanup:add(Factory.button({
+		scrim = cleanup:add(Factory.button({
 			Size = UDim2.fromScale(1, 1),
 			BackgroundTransparency = 1,
-			ZIndex = 1,
+			ZIndex = depth + 1,
 			Parent = layer,
 			Theme = { BackgroundColor3 = "Scrim" },
 		}))
@@ -5711,13 +9104,35 @@ function PopupManager:open(options: Options)
 	end
 
 	local scale = options.scale or self.scale
-	local uiScale = Factory.new("UIScale", { Scale = if options.scale then scale else scale * 0.97, Parent = frame })
+	local uiScale = Factory.new("UIScale", { Scale = if options.scale then scale else scale * POP, Parent = frame })
 	popup.uiScale = uiScale
 	popup.fixedScale = options.scale ~= nil
 	frame.AnchorPoint = Vector2.zero
-	frame.ZIndex = 2
+	frame.ZIndex = if popup.modal then 2 else depth + 2
 	frame.Parent = parent
 	cleanup:add(frame)
+
+	-- Popups in a caller's own layer (window-local dialogs, the command palette) handle their own depth cues.
+	local shadow, shadowHost
+	if options.shadow ~= false and not options.layer then
+		shadowHost = cleanup:add(Factory.new("Frame", {
+			Name = "PopupShadow",
+			BackgroundTransparency = 1,
+			Interactable = false,
+			ZIndex = frame.ZIndex - 1,
+			Parent = parent,
+		}))
+		local config = table.clone(Shadow.Presets[options.shadow or "Medium"] or Shadow.Presets.Medium)
+		config.Radius = options.radius or 12
+		shadow = cleanup:add(Shadow.new(shadowHost, config))
+	end
+	local function syncShadow()
+		if shadowHost then
+			local origin, position, size = parent.AbsolutePosition, frame.AbsolutePosition, frame.AbsoluteSize
+			shadowHost.Position = UDim2.fromOffset(position.X - origin.X, position.Y - origin.Y)
+			shadowHost.Size = UDim2.fromOffset(size.X, size.Y)
+		end
+	end
 
 	local function place()
 		if popup.open then
@@ -5727,8 +9142,10 @@ function PopupManager:open(options: Options)
 				self:_place(popup)
 			end
 		end
+		syncShadow()
 	end
 	cleanup:connect(frame:GetPropertyChangedSignal("AbsoluteSize"), place)
+	cleanup:connect(frame:GetPropertyChangedSignal("AbsolutePosition"), syncShadow)
 	cleanup:connect(layer:GetPropertyChangedSignal("AbsoluteSize"), place)
 	cleanup:connect(layer:GetPropertyChangedSignal("AbsolutePosition"), place)
 	if popup.anchor then
@@ -5740,7 +9157,60 @@ function PopupManager:open(options: Options)
 		cleanup:connect(popup.within:GetPropertyChangedSignal("AbsoluteSize"), place)
 	end
 	place()
-	if not popup.fixedScale then
+
+	-- Popups with a fixed scale or their own closing sequence animate themselves; the rest fade here.
+	local animated = not popup.fixedScale and options.onClosing == nil and options.place == nil
+
+	-- Text inside a persistent CanvasGroup is resampled, so the popup only lives in one while it fades.
+	local function wrap(transparency: number): CanvasGroup
+		local fade = popup.fade
+		if fade then
+			return fade
+		end
+		local size, position = frame.AbsoluteSize, frame.Position
+		fade = cleanup:add(Factory.new("CanvasGroup", {
+			Name = "PopupFade",
+			BackgroundTransparency = 1,
+			GroupTransparency = transparency,
+			Position = UDim2.fromOffset(position.X.Offset - FADE_PAD, position.Y.Offset - FADE_PAD),
+			Size = UDim2.fromOffset(size.X + FADE_PAD * 2, size.Y + FADE_PAD * 2),
+			ZIndex = frame.ZIndex,
+			Parent = parent,
+		}))
+		frame.Position = UDim2.fromOffset(FADE_PAD, FADE_PAD)
+		frame.Parent = fade
+		popup.fade = fade
+		return fade
+	end
+	local function unwrap()
+		local fade = popup.fade
+		if not fade then
+			return
+		end
+		popup.fade = nil
+		frame.Position = UDim2.fromOffset(fade.Position.X.Offset + FADE_PAD, fade.Position.Y.Offset + FADE_PAD)
+		frame.Parent = parent
+		fade:Destroy()
+	end
+
+	if animated and not Animations.reducedMotion then
+		local fade = wrap(1)
+		Animations.tween(uiScale, { Scale = scale }, Theme.Motion.Popup)
+		if shadow then
+			shadow:setVisible(false)
+			shadow:setVisible(true, Theme.Motion.Popup)
+		end
+		local tween = Animations.tween(fade, { GroupTransparency = 0 }, Theme.Motion.Fade, Enum.EasingStyle.Quad)
+		if tween then
+			tween.Completed:Once(function(state)
+				if state == Enum.PlaybackState.Completed and popup.open then
+					unwrap()
+				end
+			end)
+		else
+			unwrap()
+		end
+	elseif not popup.fixedScale then
 		Animations.tween(uiScale, { Scale = scale }, Theme.Motion.Popup)
 	end
 
@@ -5759,13 +9229,36 @@ function PopupManager:open(options: Options)
 		if options.onClose then
 			options.onClose()
 		end
+		local finished = false
 		local function finish()
+			if finished then
+				return
+			end
+			finished = true
 			self.closing[popup] = nil
 			cleanup:clean()
 		end
 		if options.onClosing then
 			self.closing[popup] = finish
 			options.onClosing(finish)
+		elseif animated and not Animations.reducedMotion then
+			self.closing[popup] = finish
+			-- A retiring popup must not take clicks meant for what is under it.
+			frame.Interactable = false
+			local fade = wrap(0)
+			if shadow then
+				shadow:setVisible(false, Theme.Motion.Fade)
+			end
+			if scrim then
+				Animations.tween(options.backdrop or scrim, { BackgroundTransparency = 1 }, Theme.Motion.Fade)
+			end
+			Animations.tween(uiScale, { Scale = scale * POP }, Theme.Motion.Fade, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+			local tween = Animations.tween(fade, { GroupTransparency = 1 }, Theme.Motion.Fade, Enum.EasingStyle.Quad)
+			if tween then
+				tween.Completed:Once(finish)
+			else
+				finish()
+			end
 		else
 			finish()
 		end
@@ -5819,10 +9312,12 @@ function PopupManager:isOpen(): boolean
 end
 
 -- A floating surface with the palette styling, used by dropdowns, inspectors and dialogs.
+-- Glass that floats over other UI: nearly solid, since nothing blurs the controls beneath it.
 function PopupManager.surface(width: number, props: { [string]: any }?): Frame
 	local frame = Factory.new("Frame", {
 		Size = UDim2.fromOffset(width, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = Theme.Glass.Overlay,
 		Active = true,
 		Theme = { BackgroundColor3 = "Palette" },
 	}, {
@@ -6311,6 +9806,10 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Section = require(script.Parent.Section)
+local Display = require(script.Parent.Parent.Components.Display)
+
+-- How far a page rises as it settles into place.
+local RISE = 10
 
 local Page = {}
 Page.__index = Page
@@ -6326,6 +9825,8 @@ export type Options = {
 	Aliases: (string | { string })?,
 	Build: ((any) -> ())?,
 	Sidebar: boolean?,
+	Footer: boolean?, -- pinned below the scrolling list, at the bottom of the sidebar
+	Parent: string?, -- nested page: the sidebar keeps this parent page highlighted
 }
 
 function Page.new(window, options: Options)
@@ -6379,14 +9880,14 @@ function Page.new(window, options: Options)
 		Factory.padding(4, 12, 16, 12),
 	})
 
-	self.empty = Factory.text({
-		Text = "Nothing here yet.",
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.new(1, 0, 0, 120),
-		LayoutOrder = 100000,
-		Parent = self.content,
-		Theme = { TextColor3 = "TextMuted" },
+	self.empty = Display.empty({
+		Icon = "three-stacked-squares-tilted",
+		Title = "Nothing here yet",
+		Hint = "Sections added to this page will show up here.",
+		Height = 160,
 	})
+	self.empty.LayoutOrder = 100000
+	self.empty.Parent = self.content
 
 	self.cleanup:add(window.ctx.registry:add({
 		id = `page:{self.id}`,
@@ -6449,7 +9950,8 @@ function Page:_show(visible: boolean)
 		self:EnsureBuilt()
 	end
 	self.scroller.Visible = visible
-	Animations.tween(self.scroller, { Position = UDim2.fromOffset(0, if visible and not Animations.reducedMotion then 12 else 0) })
+	-- The page rises into place while the window fades it in (see Window:_revealPage).
+	Animations.tween(self.scroller, { Position = UDim2.fromOffset(0, if visible and not Animations.reducedMotion then RISE else 0) })
 	if visible then
 		Animations.tween(self.scroller, { Position = UDim2.new() }, Theme.Motion.Page)
 	end
@@ -6542,15 +10044,17 @@ function Section.new(page, options: Options)
 			BackgroundTransparency = 1,
 			LayoutOrder = 1,
 			Parent = self.Instance,
-		}, { Factory.list(2), Factory.padding(4, 2, 0, 2) })
+		}, { Factory.list(2), Factory.padding(6, 4, 0, 4) })
 
 		if options.Title then
+			-- A quiet caption: the rows it introduces carry the weight, not the label above them.
 			self.titleLabel = Factory.text({
 				Text = options.Title,
-				Typography = "Section",
-				Size = UDim2.new(1, 0, 0, 18),
+				Typography = "SectionHeader",
+				Size = UDim2.new(1, 0, 0, 16),
 				LayoutOrder = 1,
 				Parent = head,
+				Theme = { TextColor3 = "TextSecondary" },
 			})
 		end
 		if options.Description then
@@ -6563,7 +10067,7 @@ function Section.new(page, options: Options)
 				AutomaticSize = Enum.AutomaticSize.Y,
 				LayoutOrder = 2,
 				Parent = head,
-				Theme = { TextColor3 = "TextSecondary" },
+				Theme = { TextColor3 = "TextMuted" },
 			})
 		end
 	end
@@ -6588,10 +10092,13 @@ function Section.new(page, options: Options)
 		end)
 		self:_fitGrid()
 	else
+		-- On an Acrylic window the group is a frosted pane over the glass, edged by its rim.
+		local glass = self.ctx.glass == true
+		local rim = if glass then Factory.rim() else nil
 		self.container = Factory.new("Frame", {
 			Name = "Group",
 			Size = UDim2.fromScale(1, 0),
-			BackgroundTransparency = 0.04,
+			BackgroundTransparency = if glass then Theme.Glass.Pane else 0.04,
 			AutomaticSize = Enum.AutomaticSize.Y,
 			LayoutOrder = 2,
 			Parent = self.Instance,
@@ -6599,7 +10106,16 @@ function Section.new(page, options: Options)
 		}, {
 			Factory.corner(Theme.get("RadiusCard")),
 			Factory.list(0),
+			rim,
 		})
+		if rim then
+			-- Hosts that clear the group's fill to run edge to edge (Auto Play's editor) clear its rim with it;
+			-- otherwise their own panels would sit on top of the outline.
+			local container = self.container
+			self.cleanup:connect(container:GetPropertyChangedSignal("BackgroundTransparency"), function()
+				rim.Enabled = container.BackgroundTransparency < 1
+			end)
+		end
 	end
 
 	return self
@@ -6633,7 +10149,8 @@ function Section:_refresh()
 					Name = "RowDivider",
 					AnchorPoint = Vector2.new(0.5, 0),
 					Position = UDim2.fromScale(0.5, 0),
-					Size = UDim2.new(1, -32, 0, 1),
+					-- Inset to the same 14px gutter as the row text.
+					Size = UDim2.new(1, -28, 0, 1),
 					BackgroundTransparency = 0.45,
 					LayoutOrder = 0,
 					Parent = card.Instance,
@@ -6661,13 +10178,14 @@ function Section:AddToggleDropdownGroup(options): any
 	return group
 end
 
-function Section:AddPrioritySelector(options): any
+-- Section-level elements live in a header-less host card that follows the element's visibility and lifetime.
+local function hosted(section, method: string, defaultTitle: string, options)
 	options = table.clone(options or {})
-	local host = self:AddCard({ Title = options.Title or "Priority", Searchable = false })
+	local host = section:AddCard({ Title = options.Title or defaultTitle, Searchable = false })
 	host.header.Visible = false
 	host.content:FindFirstChildOfClass("UIPadding").PaddingTop = UDim.new(0, Theme.get("SpacingMedium"))
-	local ok, element = pcall(host.AddPrioritySelector, host, options)
-	if not ok then host:Destroy(); error(element, 2) end
+	local ok, element = pcall(host[method], host, options)
+	if not ok then host:Destroy(); error(element, 3) end
 	local setVisible, onDestroy = element.SetVisible, element.onDestroy
 	element.SetVisible = function(control, visible)
 		setVisible(control, visible)
@@ -6680,23 +10198,12 @@ function Section:AddPrioritySelector(options): any
 	return element
 end
 
+function Section:AddPrioritySelector(options): any
+	return hosted(self, "AddPrioritySelector", "Priority", options)
+end
+
 function Section:AddUpdateLog(options): any
-	options = table.clone(options or {})
-	local host = self:AddCard({ Title = options.Title or "Update Logs", Searchable = false })
-	host.header.Visible = false
-	host.content:FindFirstChildOfClass("UIPadding").PaddingTop = UDim.new(0, Theme.get("SpacingMedium"))
-	local ok, element = pcall(host.AddUpdateLog, host, options)
-	if not ok then host:Destroy(); error(element, 2) end
-	local setVisible, onDestroy = element.SetVisible, element.onDestroy
-	element.SetVisible = function(control, visible)
-		setVisible(control, visible)
-		host:SetVisible(visible)
-	end
-	element.onDestroy = function(control)
-		onDestroy(control)
-		host:Destroy()
-	end
-	return element
+	return hosted(self, "AddUpdateLog", "Update Logs", options)
 end
 
 function Section:_forget(card)
@@ -6739,6 +10246,7 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Account = require(script.Parent.Account)
 local Display = require(script.Parent.Parent.Components.Display)
 
@@ -6749,9 +10257,15 @@ local ICON = 16
 local GAP = 12
 local PROFILE_ICON = 32
 local LIGHT = 13
+-- The lights keep their native 13px size; an invisible target this large sits over each one.
+local LIGHT_HIT = 21
 local SEARCH_Y = 40
 local PROFILE_Y = 78
 local NAV_Y = PROFILE_Y + 48 + 8
+local BOTTOM = 6
+-- Space above the pinned rows: a hairline plus breathing room.
+local FOOTER_TOP = 9
+local FADE = 22
 
 local Sidebar = {}
 Sidebar.__index = Sidebar
@@ -6780,23 +10294,34 @@ function Sidebar.new(window, parent: GuiObject, options)
 		resultIndex = 0,
 	}, Sidebar)
 
-	-- Keep corners rounded when the settled window renders outside the fade CanvasGroup.
+	local radius = Theme.get("RadiusWindow")
+	self.alpha = options.Transparency or 0
+	self.activeAlpha = if options.Glass then Theme.Glass.Selection else 0
 	local panel = self.cleanup:add(Factory.new("Frame", {
 		Name = "Sidebar",
 		Size = UDim2.new(0, options.Width, 1, 0),
-		BackgroundTransparency = options.Transparency or 0,
+		BackgroundTransparency = 1,
 		Parent = parent,
-		Theme = { BackgroundColor3 = "Sidebar" },
-	}, { Factory.corner(Theme.get("RadiusWindow")) }))
+	}))
 	self.Instance = panel
-	Factory.new("Frame", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.new(0, Theme.get("RadiusWindow"), 1, 0),
-		BackgroundTransparency = options.Transparency or 0,
+	-- One fill, rounded on the window's corners and cut square on the right by the clip, so the corners
+	-- stay rounded outside the fade CanvasGroup without a second translucent layer overlapping the glass.
+	local backdrop = Factory.new("Frame", {
+		Name = "Backdrop",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		Interactable = false,
+		ZIndex = 0,
 		Parent = panel,
-		Theme = { BackgroundColor3 = "Sidebar" },
 	})
+	self.fill = Factory.new("Frame", {
+		Name = "Fill",
+		Size = UDim2.new(1, radius, 1, 0),
+		BackgroundTransparency = self.alpha,
+		Parent = backdrop,
+		Theme = { BackgroundColor3 = "Sidebar" },
+	}, { Factory.corner(radius) })
 
 	Factory.new("Frame", {
 		Name = "Divider",
@@ -6851,20 +10376,83 @@ function Sidebar.new(window, parent: GuiObject, options)
 		Name = "Selection",
 		Size = UDim2.new(1, -INSET * 2, 0, ROW),
 		Position = UDim2.fromOffset(INSET, 0),
+		BackgroundTransparency = self.activeAlpha,
 		Visible = false,
 		Parent = self.pillLayer,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, { Factory.corner(Theme.get("RadiusControl") - 1) })
+	if options.Glass then
+		-- Inside the pill: the selection layer clips at the list's top edge, where the first row sits flush,
+		-- and would cut an outer rim's brightest line.
+		local rim = Factory.rim()
+		rim.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+		rim.Parent = self.pill
+	end
+	-- Pages marked Footer stay pinned here, reachable however long the list above grows.
+	self.footer = Factory.new("Frame", {
+		Name = "Footer",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -BOTTOM),
+		Size = UDim2.new(1, 0, 0, 0),
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = panel,
+	})
+	Factory.new("Frame", {
+		Name = "Rule",
+		Position = UDim2.fromOffset(INSET + ROW_PADDING, 0),
+		Size = UDim2.new(1, -(INSET + ROW_PADDING) * 2, 0, 1),
+		BackgroundTransparency = 0.5,
+		Parent = self.footer,
+		Theme = { BackgroundColor3 = "Border" },
+	})
+	self.footerList = Factory.new("Frame", {
+		Name = "Pinned",
+		Position = UDim2.fromOffset(0, FOOTER_TOP),
+		Size = UDim2.new(1, 0, 1, -FOOTER_TOP),
+		BackgroundTransparency = 1,
+		Parent = self.footer,
+	}, { Factory.list(1), Factory.padding(0, INSET) })
+
+	-- The list has no scrollbar; an edge that fades out says there is more in that direction.
+	self.fadeAlpha = self.alpha
+	local function fade(name: string, top: boolean)
+		return Factory.new("Frame", {
+			Name = name,
+			AnchorPoint = Vector2.new(0, if top then 0 else 1),
+			Size = UDim2.new(1, -1, 0, FADE),
+			BackgroundTransparency = 1,
+			Interactable = false,
+			ZIndex = 3,
+			Parent = panel,
+			Theme = { BackgroundColor3 = "Sidebar" },
+		}, {
+			Factory.new("UIGradient", {
+				Rotation = 90,
+				Transparency = if top then NumberSequence.new(0, 1) else NumberSequence.new(1, 0),
+			}),
+		})
+	end
+	self.fadeTop, self.fadeBottom = fade("FadeTop", true), fade("FadeBottom", false)
+	self:_layoutRegions()
+
+	local function updateScrolling()
+		local canvas, view = self.list.AbsoluteCanvasSize.Y, self.list.AbsoluteWindowSize.Y
+		-- A fitted nav list is background between rows, not a touch scrolling surface.
+		self.list.ScrollingEnabled = canvas > view
+		local offset = self.list.CanvasPosition.Y * (self.window.scale or 1)
+		local above, below = offset > 1, canvas - view - offset > 1
+		Animations.tween(self.fadeTop, { BackgroundTransparency = if above then self.fadeAlpha else 1 }, Theme.Motion.Hover)
+		Animations.tween(self.fadeBottom, { BackgroundTransparency = if below then self.fadeAlpha else 1 }, Theme.Motion.Hover)
+	end
+	self.updateScrolling = updateScrolling
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("CanvasPosition"), function()
 		self:_placePill(false)
+		updateScrolling()
 	end)
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("AbsoluteSize"), function()
 		self:_placePill(false)
 	end)
-	local function updateScrolling()
-		-- A fitted nav list is background between rows, not a touch scrolling surface.
-		self.list.ScrollingEnabled = self.list.AbsoluteCanvasSize.Y > self.list.AbsoluteWindowSize.Y
-	end
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("AbsoluteCanvasSize"), updateScrolling)
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("AbsoluteWindowSize"), updateScrolling)
 	updateScrolling()
@@ -6928,6 +10516,15 @@ function Sidebar:_buildLights(panel: Frame)
 		}, {
 			Factory.new("UICorner", { CornerRadius = UDim.new(1, 0) }),
 		})
+		-- Reaches past the light on every side, so a near miss (or a fingertip) still lands.
+		local hit = Factory.button({
+			Name = "Hit",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(LIGHT_HIT, LIGHT_HIT),
+			ZIndex = 2,
+			Parent = light,
+		})
 		local symbol = Factory.new("Frame", {
 			Name = "Symbol",
 			Position = UDim2.fromOffset(3, 3),
@@ -6949,11 +10546,15 @@ function Sidebar:_buildLights(panel: Frame)
 		if i == 3 then
 			light.Visible = self.window.options.Maximizable == true
 		end
-		self.cleanup:connect(light:GetPropertyChangedSignal("GuiState"), function()
-			local color = if light.GuiState == Enum.GuiState.Press then spec[2]:Lerp(Color3.new(), 0.15) else spec[2]
-			Animations.tween(light, { BackgroundColor3 = color }, Theme.Motion.Hover / 2)
-		end)
+		local function paintPress()
+			local pressed = light.GuiState == Enum.GuiState.Press or hit.GuiState == Enum.GuiState.Press
+			local color = if pressed then spec[2]:Lerp(Color3.new(), 0.18) else spec[2]
+			Animations.tween(light, { BackgroundColor3 = color }, Theme.Motion.Press)
+		end
+		self.cleanup:connect(light:GetPropertyChangedSignal("GuiState"), paintPress)
+		self.cleanup:connect(hit:GetPropertyChangedSignal("GuiState"), paintPress)
 		self.cleanup:connect(light.Activated, spec[5])
+		self.cleanup:connect(hit.Activated, spec[5])
 	end
 
 	self.cleanup:connect(holder:GetAttributeChangedSignal("Hovered"), function()
@@ -6981,7 +10582,7 @@ function Sidebar:_buildSearch(panel: Frame)
 		Size = UDim2.new(1, -20, 0, 32),
 		Parent = panel,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
-	}, { Factory.corner(10) })
+	}, { Factory.corner("MD") })
 	box.BackgroundTransparency = 0.35
 	local stroke = Factory.stroke("Border", 1)
 	stroke.Parent = box
@@ -7008,7 +10609,8 @@ function Sidebar:_buildSearch(panel: Frame)
 	self.query = query
 
 	self.cleanup:connect(query.Focused, function()
-		Animations.tween(stroke, { Transparency = 0.2 }, Theme.Motion.Hover)
+		Theme.bind(stroke, { Color = "Accent" })
+		Animations.tween(stroke, { Transparency = 0.35 }, Theme.Motion.Hover)
 	end)
 	self.cleanup:connect(query.FocusLost, function(enter)
 		Animations.tween(stroke, { Transparency = 1 }, Theme.Motion.Hover)
@@ -7036,7 +10638,7 @@ function Sidebar:_buildProfile(panel: Frame, options)
 		Parent = panel,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
 	}, {
-		Factory.corner(8),
+		Factory.corner("MD"),
 		-- Larger identity icon shares the navigation icon center and text column.
 		Factory.padding(0, ROW_PADDING, 0, ROW_PADDING - (PROFILE_ICON - ICON) / 2),
 		Factory.list(GAP - (PROFILE_ICON - ICON) / 2, true),
@@ -7095,10 +10697,17 @@ function Sidebar:addPage(page)
 	local options = page.options
 	local group = options.Group or 1
 	local count = #self.rows + 1
+	local pinned = options.Footer == true
 
 	local spacer
-	local previous = self.rows[#self.rows]
-	if previous and previous.group ~= group then
+	local previous
+	for i = #self.rows, 1, -1 do
+		if not self.rows[i].pinned then
+			previous = self.rows[i]
+			break
+		end
+	end
+	if not pinned and previous and previous.group ~= group then
 		spacer = Factory.new("Frame", {
 			Name = "GroupGap",
 			Size = UDim2.new(1, 0, 0, 10),
@@ -7108,7 +10717,7 @@ function Sidebar:addPage(page)
 		})
 	end
 
-	local button = navigationRow(self.list, page.id, count * 2)
+	local button = navigationRow(if pinned then self.footerList else self.list, page.id, count * 2)
 
 	local iconSpec = options.Icon or "circle"
 	if type(iconSpec) == "string" then
@@ -7133,25 +10742,67 @@ function Sidebar:addPage(page)
 		label = label,
 		icon = icon,
 		spacer = spacer,
+		pinned = pinned,
+		state = "Idle",
 	}
 	self:_setBadge(row, options.Badge)
 
-	self.cleanup:connect(button.MouseEnter, function()
-		if self.selected ~= page then
-			Animations.tween(button, { BackgroundTransparency = 0.7 }, Theme.Motion.Hover)
-		end
-	end)
-	self.cleanup:connect(button.MouseLeave, function()
-		if self.selected ~= page then
-			Animations.tween(button, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-		end
-	end)
+	Interact.watch(button, function(state, animate)
+		row.state = state
+		self:_paintRow(row, animate)
+	end, self.cleanup)
 	self.cleanup:connect(button.Activated, function()
 		self.window:SelectPage(page.id)
 	end)
 
 	table.insert(self.rows, row)
+	if pinned then
+		self:_layoutRegions()
+	end
 	return row
+end
+
+function Sidebar:_isActive(row): boolean
+	local page = self.selected
+	if not page then
+		return false
+	end
+	local parentId = page.options.Parent
+	return row.page == page or (parentId ~= nil and row.page.id == parentId)
+end
+
+-- List rows are filled by the sliding pill when selected; pinned rows carry their own selection fill.
+function Sidebar:_paintRow(row, animate: boolean?)
+	local active = self:_isActive(row)
+	local alpha = 1
+	if active then
+		alpha = if row.pinned then self.activeAlpha or 0 else 1
+	elseif row.state == "Press" then
+		alpha = 0.45
+	elseif row.state == "Hover" then
+		alpha = 0.7
+	end
+	Animations.tween(row.button, { BackgroundTransparency = alpha }, if animate then Theme.Motion.Hover else nil)
+end
+
+-- Sizes the scrolling list around whatever is pinned beneath it.
+function Sidebar:_layoutRegions()
+	local pinned = 0
+	for _, row in self.rows do
+		if row.pinned then
+			pinned += 1
+		end
+	end
+	local footer = if pinned > 0 then FOOTER_TOP + pinned * ROW + (pinned - 1) else 0
+	local reserved = BOTTOM + footer + (if pinned > 0 then 6 else 0)
+	self.footer.Visible = pinned > 0
+	self.footer.Size = UDim2.new(1, 0, 0, footer)
+	self.list.Size = UDim2.new(1, 0, 1, -NAV_Y - reserved)
+	if self.pillLayer then
+		self.pillLayer.Size = self.list.Size
+	end
+	self.fadeTop.Position = UDim2.fromOffset(0, NAV_Y)
+	self.fadeBottom.Position = UDim2.new(0, 0, 1, -reserved)
 end
 
 function Sidebar:_setBadge(row, text: string?)
@@ -7192,6 +10843,9 @@ function Sidebar:removePage(page)
 				row.spacer:Destroy()
 			end
 			table.remove(self.rows, i)
+			if row.pinned then
+				self:_layoutRegions()
+			end
 			break
 		end
 	end
@@ -7204,9 +10858,35 @@ function Sidebar:relayout()
 	self:_placePill(false)
 end
 
+-- overlay: the narrow layout's drawer, which slides over the page and so frosts almost solid.
+function Sidebar:setOverlay(overlay: boolean)
+	-- Tracked here, not read back: the property is stored as float32 and never equals the number set.
+	if self.overlay == overlay then
+		return
+	end
+	self.overlay = overlay
+	self:_paintGlass()
+end
+
+-- alpha: the sidebar's own glass (Window:SetGlass); the drawer still frosts almost solid over the page.
+function Sidebar:setGlass(alpha: number)
+	self.alpha = alpha
+	self:_paintGlass()
+end
+
+function Sidebar:_paintGlass()
+	local alpha = if self.overlay then math.min(self.alpha, Theme.Glass.Drawer) else self.alpha
+	self.fill.BackgroundTransparency = alpha
+	self.fadeAlpha = alpha
+	self.updateScrolling()
+end
+
+-- A nested page (options.Parent) highlights its parent's row.
 function Sidebar:_selectedRow()
+	local target = self.selected
+	local parentId = target and target.options.Parent
 	for _, row in self.rows do
-		if row.page == self.selected then
+		if row.page == target or (parentId and row.page.id == parentId) then
 			return row
 		end
 	end
@@ -7219,7 +10899,7 @@ function Sidebar:_placePill(animate: boolean)
 	end
 	local row = self:_selectedRow()
 	local pill = self.pill
-	if not row or not row.button.Visible then
+	if not row or row.pinned or not row.button.Visible then
 		pill.Visible = false
 		return
 	end
@@ -7242,11 +10922,11 @@ function Sidebar:select(page)
 	self.selected = page
 	self:_renderProfile()
 	for _, row in self.rows do
-		local active = row.page == page
-		Animations.tween(row.button, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-		Theme.bind(row.label, { TextColor3 = if active then "TextPrimary" else "TextSecondary" })
+		local active = self:_isActive(row)
+		self:_paintRow(row, true)
+		Interact.recolor(row.label, { TextColor3 = if active then "TextPrimary" else "TextSecondary" }, Theme.Motion.Select)
 		if row.icon:IsA("TextLabel") and type(row.page.options.Icon) ~= "table" then
-			Theme.bind(row.icon, { TextColor3 = if active then "TextPrimary" else "TextSecondary" })
+			Interact.recolor(row.icon, { TextColor3 = if active then "TextPrimary" else "TextSecondary" }, Theme.Motion.Select)
 		end
 	end
 	task.defer(function()
@@ -7265,7 +10945,10 @@ function Sidebar:_filter(text: string)
 
 	local searching = string.gsub(text, "%s", "") ~= ""
 	for _, row in self.rows do
-		row.button.Visible = not searching
+		-- Pinned rows sit outside the list that search results replace.
+		if not row.pinned then
+			row.button.Visible = not searching
+		end
 		if row.spacer then
 			row.spacer.Visible = not searching
 		end
@@ -7322,7 +11005,7 @@ end
 function Sidebar:_highlight(index: number)
 	self.resultIndex = index
 	for i, row in self.resultRows or {} do
-		row.BackgroundTransparency = if i == index then 0.3 else 1
+		Animations.tween(row, { BackgroundTransparency = if i == index then 0.3 else 1 }, Theme.Motion.Hover)
 	end
 end
 
@@ -7361,6 +11044,8 @@ local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
+local Shadow = require(Core.Shadow)
 local Store = require(Core.Store)
 local Registry = require(Core.Registry)
 local Util = require(Core.Util)
@@ -7380,9 +11065,21 @@ local HEADER = 48
 local MARGIN = 12
 local NARROW = 680
 local MIN_SCALE = 0.95
+-- Touch screens whose short side is at most this are phones: the window adapts its size, not just its scale.
+local COMPACT_VIEWPORT = 600
+-- Short side (px) at which a phone shows the interface at full size; smaller phones scale down from here.
+local COMPACT_REFERENCE = 420
+local COMPACT_MIN_SCALE = 0.72
+-- Room around the window for its drop shadow; the shadow group clips at its own bounds.
+local SHADOW_PAD = 48
 
 local Window = {}
 Window.__index = Window
+
+-- The sidebar's glass follows the window's, scaled from their default pairing (Theme.Glass).
+local function sidebarAlpha(alpha: number): number
+	return math.clamp(Theme.Glass.Sidebar * alpha / Theme.Glass.Window, 0, 0.9)
+end
 
 export type Options = {
 	Title: string?,
@@ -7428,10 +11125,11 @@ function Window.new(options: Options)
 		ToggleKey = Enum.KeyCode.RightShift,
 		AutoScale = true,
 		BlurEnabled = true,
-		BlurSize = 14,
+		-- The glass only frosts what the blur softens; a stronger blur keeps text over busy scenes legible.
+		BlurSize = 20,
 		BlurTweenTime = 0.18,
 		Acrylic = true,
-		BackgroundTransparency = 0.1,
+		BackgroundTransparency = Theme.Glass.Window,
 	}, options)
 	local account = Account.resolve(options)
 	for _, key in { "MobileTouchDrag", "MobileToggleButton" } do
@@ -7507,6 +11205,8 @@ function Window.new(options: Options)
 		store = store,
 		registry = registry,
 		popups = self.popups,
+		-- Sections and tiles frost over an Acrylic window; a solid window keeps them solid too.
+		glass = options.Acrylic == true,
 		scale = function()
 			return self.scale
 		end,
@@ -7531,6 +11231,11 @@ function Window.new(options: Options)
 
 	self.cleanup:connect(self.safeArea:GetPropertyChangedSignal("AbsoluteSize"), function()
 		self:_apply(false)
+		if self.compact and not self.maximized then
+			-- A rotated phone gets a window refitted to the new screen, so put it back in the middle.
+			self.position = (self.safeArea.AbsoluteSize - self.size * self.scale) / 2
+			self:_apply(false)
+		end
 	end)
 	self.position = Vector2.zero
 	self:_apply(false)
@@ -7557,7 +11262,8 @@ end
 function Window:_buildFrame()
 	local options = self.options
 	local radius = Theme.get("RadiusWindow")
-	local alpha = if options.Acrylic then options.BackgroundTransparency else 0
+	local glass = options.Acrylic == true
+	local alpha = if glass then options.BackgroundTransparency else 0
 
 	self.root = Factory.new("Frame", {
 		Name = "WindowRoot",
@@ -7579,22 +11285,26 @@ function Window:_buildFrame()
 	self.shadow = Factory.new("CanvasGroup", {
 		Name = "Shadow",
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 6),
-		Size = UDim2.new(1, 32, 1, 32),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, SHADOW_PAD * 2, 1, SHADOW_PAD * 2),
 		BackgroundTransparency = 1,
 		GroupTransparency = 1,
 		Parent = self.root,
 	})
-	for _, inset in { 0, 6, 12 } do
-		Factory.new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.new(1, -inset * 2, 1, -inset * 2),
-			BackgroundTransparency = 0.96,
-			Parent = self.shadow,
-			Theme = { BackgroundColor3 = "Shadow" },
-		}, { Factory.corner(radius + 16 - inset) })
-	end
+	-- The layers hang off a frame matching the window, so the halo follows it through resize and minimize.
+	local shadowHost = Factory.new("Frame", {
+		Name = "WindowBounds",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, -SHADOW_PAD * 2, 1, -SHADOW_PAD * 2),
+		BackgroundTransparency = 1,
+		Parent = self.shadow,
+	})
+	-- Glass casts an outline halo: as dense along the top edge as the bottom, so a little lighter, and one
+	-- layer per pixel of spread so it fades smoothly instead of in visible rings. It stays inside SHADOW_PAD.
+	self.cleanup:add(Shadow.new(shadowHost, Util.merge(Shadow.Presets.Large, if glass
+		then { Radius = radius, Outline = true, Spread = 40, Layers = 40, Strength = 0.85 }
+		else { Radius = radius })))
 
 	self.frame = Factory.new("Frame", {
 		Name = "Window",
@@ -7607,24 +11317,27 @@ function Window:_buildFrame()
 		Theme = { BackgroundColor3 = "Background" },
 	}, {
 		Factory.corner(radius),
-		Factory.stroke("Border", 0.15),
+		if glass then Factory.rim() else Factory.stroke("Border", 0.15),
 	})
 
-	if options.Acrylic then
+	if glass then
+		-- Light falling on the glass from the top-left corner.
 		Factory.new("Frame", {
 			Name = "Sheen",
 			Size = UDim2.fromScale(1, 1),
-			BackgroundTransparency = 0.965,
+			BackgroundTransparency = Theme.Glass.Sheen,
+			Interactable = false,
 			ZIndex = 0,
 			Parent = self.frame,
 			Theme = { BackgroundColor3 = "Sheen" },
 		}, {
 			Factory.corner(radius),
 			Factory.new("UIGradient", {
-				Rotation = 90,
+				Rotation = 45,
 				Transparency = NumberSequence.new({
 					NumberSequenceKeypoint.new(0, 0),
-					NumberSequenceKeypoint.new(0.35, 0.85),
+					NumberSequenceKeypoint.new(0.3, 0.7),
+					NumberSequenceKeypoint.new(0.6, 1),
 					NumberSequenceKeypoint.new(1, 1),
 				}),
 			}),
@@ -7633,7 +11346,9 @@ function Window:_buildFrame()
 
 	self.sidebar = self.cleanup:add(Sidebar.new(self, self.frame, {
 		Width = 232,
-		Transparency = if options.Acrylic then math.max(0, alpha - 0.1) else 0,
+		-- Follows the window's own transparency, so BackgroundTransparency stays the one glass control.
+		Transparency = if glass then sidebarAlpha(alpha) else 0,
+		Glass = glass,
 		Title = options.Title,
 		Subtitle = options.Subtitle,
 		Icon = options.Icon,
@@ -7670,19 +11385,27 @@ function Window:_buildFrame()
 	local nav = Factory.new("Frame", {
 		Name = "History",
 		Size = UDim2.fromOffset(65, 28),
+		BackgroundTransparency = if glass then Theme.Glass.Pane else 0,
 		LayoutOrder = 1,
 		Parent = header,
-		Theme = { BackgroundColor3 = "Sidebar" },
+		Theme = { BackgroundColor3 = if glass then "Surface" else "Sidebar" },
 	}, {
 		Factory.corner(14),
-		Factory.stroke("Border", 0.35),
+		if glass then Factory.rim() else Factory.stroke("Border", 0.35),
 	})
 	local function navButton(icon: string, x: number)
 		local button = Factory.button({
 			Position = UDim2.fromOffset(x, 0),
 			Size = UDim2.fromOffset(32, 28),
 			Parent = nav,
-		})
+			Theme = { BackgroundColor3 = "ControlHover" },
+		}, { Factory.corner(14) })
+		Interact.fill(button, {
+			Idle = { "ControlHover", 1 },
+			Hover = { "ControlHover", 0.35 },
+			Press = { "ControlPress", 0 },
+			Disabled = { "ControlHover", 1 },
+		}, self.cleanup)
 		local glyph = Icons.create({ Icon = icon, Color = "TextPrimary" }, 18, {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
@@ -7764,12 +11487,24 @@ function Window:_buildFrame()
 		Parent = main,
 	})
 
-	self.emptyState = Factory.text({
-		Text = "Add a page with Window:AddPage() to get started.",
-		TextXAlignment = Enum.TextXAlignment.Center,
+	self.emptyState = Display.empty({
+		Icon = "sidebar",
+		Title = "No pages yet",
+		Hint = "Add a page with Window:AddPage() to get started.",
+	})
+	self.emptyState.Size = UDim2.fromScale(1, 1)
+	self.emptyState.Parent = self.body
+
+	-- Carries an incoming page while it fades in, then hands it back to the body: a CanvasGroup resamples
+	-- text, so pages only live in it for the transition. Fading the page itself lets the glass show through;
+	-- a veil in the window colour laid over the page would flash darker than the see-through window.
+	self.pageFade = Factory.new("CanvasGroup", {
+		Name = "PageFade",
 		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		GroupTransparency = 1,
+		Visible = false,
 		Parent = self.body,
-		Theme = { TextColor3 = "TextMuted" },
 	})
 
 	self.scrim = Factory.button({
@@ -7798,7 +11533,7 @@ function Window:_toggleOptions()
 	local menu = PopupManager.surface(212, { Name = "WindowOptions" })
 	Factory.padding(4).Parent = menu
 	local row = Factory.button({ Name = "AutoCensorUser", Size = UDim2.fromOffset(204, 32), Parent = menu,
-		Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner(6) })
+		Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner("SM") })
 	local check = Icons.create("check", 16, { Position = UDim2.fromOffset(8, 8), Parent = row })
 	Factory.text({ Text = "Auto Censor User", Position = UDim2.fromOffset(32, 0),
 		Size = UDim2.new(1, -40, 1, 0), Parent = row })
@@ -7879,12 +11614,11 @@ function Window:_fitScale(vp: Vector2): number
 	if not self.options.AutoScale then
 		return self.options.Scale
 	end
-	if UserInputService.TouchEnabled and math.min(vp.X, vp.Y) <= 600 then
-		-- Fit the requested size, not the resized window: free resize must still change its visible size.
-		local requested = self.options.Size or UDim2.fromOffset(860, 520)
-		return math.min(self.options.Scale, 0.7,
-			(vp.X - MARGIN * 2) / math.max(requested.X.Offset, self.minSize.X),
-			(vp.Y - MARGIN * 2) / math.max(requested.Y.Offset, self.minSize.Y))
+	if UserInputService.TouchEnabled and math.min(vp.X, vp.Y) <= COMPACT_VIEWPORT then
+		-- Phones keep text and touch targets readable: the scale follows the short side of the screen
+		-- only, and the window gives up size to fit (see _apply) instead of shrinking its contents.
+		-- It never depends on the window's own size, so free resize cannot cancel itself.
+		return math.min(self.options.Scale, math.clamp(math.min(vp.X, vp.Y) / COMPACT_REFERENCE, COMPACT_MIN_SCALE, 1))
 	end
 	local fit = math.min((vp.X - MARGIN * 2) / self.minSize.X, (vp.Y - MARGIN * 2) / self.minSize.Y)
 	return math.min(self.options.Scale, math.max(MIN_SCALE, fit))
@@ -7899,20 +11633,28 @@ function Window:_apply(animate: boolean?)
 	local scale = self:_fitScale(vp)
 	self.scale = scale
 	local room = Vector2.new(math.floor((vp.X - MARGIN * 2) / scale), math.floor((vp.Y - MARGIN * 2) / scale))
+	self.compact = self.options.AutoScale == true and UserInputService.TouchEnabled == true
+		and math.min(vp.X, vp.Y) <= COMPACT_VIEWPORT
 
 	if self.maximized then
 		self.size = room
 		self.position = Vector2.new(MARGIN, MARGIN)
 	else
-		self.size = Vector2.new(math.round(math.max(self.size.X, self.minSize.X)), math.round(math.max(self.size.Y, self.minSize.Y)))
+		local width, height = math.max(self.size.X, self.minSize.X), math.max(self.size.Y, self.minSize.Y)
+		if self.compact then
+			-- A phone window is never larger than the screen, even where that is below the desktop minimum.
+			width, height = math.min(width, room.X), math.min(height, room.Y)
+		end
+		self.size = Vector2.new(math.round(width), math.round(height))
 	end
 
 	local height = if self.minimized then HEADER else self.size.Y
+	local motion = if animate then Theme.Motion.Minimize else nil
 
 	Animations.tween(self.uiScale, { Scale = scale })
-	self.root.Position = UDim2.fromOffset(math.round(self.position.X), math.round(self.position.Y))
+	Animations.tween(self.root, { Position = UDim2.fromOffset(math.round(self.position.X), math.round(self.position.Y)) }, motion)
 	local target = UDim2.fromOffset(math.round(self.size.X), math.round(height))
-	Animations.tween(self.root, { Size = target }, if animate then Theme.Motion.Minimize else nil)
+	Animations.tween(self.root, { Size = target }, motion)
 
 	local narrow = self.size.X < NARROW
 	local sidebarWidth = if narrow then math.min(232, self.size.X) else math.clamp(math.round(self.size.X * 0.27), 220, 240)
@@ -7942,6 +11684,7 @@ function Window:_layoutDrawer()
 		controls.Position = UDim2.fromOffset(16, 15)
 	end
 	self.menuButton.Visible = self.narrow
+	self.sidebar:setOverlay(self.narrow)
 	if self.narrow then
 		self.main.Position = UDim2.new()
 		self.main.Size = UDim2.fromScale(1, 1)
@@ -8045,6 +11788,7 @@ function Window:SelectPage(id: string, skipHistory: boolean?)
 		end
 		self.current = page
 		page:_show(true)
+		self:_revealPage(page)
 		self.titleLabel.Text = page.options.Title
 		self.descriptionLabel.Text = page.options.Description or ""
 		for _, label in { self.titleLabel, self.descriptionLabel } do
@@ -8068,6 +11812,51 @@ function Window:SelectPage(id: string, skipHistory: boolean?)
 	end
 	if self.narrow then
 		self:_toggleDrawer(false)
+	end
+end
+
+-- Fades the incoming page in from transparent, inside the temporary page fade group.
+function Window:_revealPage(page)
+	local group = self.pageFade
+	if not group then
+		return
+	end
+	local previous = self.fadingPage
+	if previous then
+		-- A page switch mid-fade hands the earlier page back before the next one takes the group.
+		self.fadingPage = nil
+		if previous.scroller.Parent == group then
+			previous.scroller.Parent = self.body
+		end
+	end
+	-- While the window itself fades in, its fade already reveals the page; skip a nested group then.
+	if Animations.reducedMotion or not self.visible or self.frame.Parent ~= self.root then
+		group.Visible = false
+		return
+	end
+	self.fadingPage = page
+	page.scroller.Parent = group
+	group.Visible = true
+	Animations.tween(group, { GroupTransparency = 1 })
+	local tween = Animations.tween(group, { GroupTransparency = 0 }, Theme.Motion.Page, Enum.EasingStyle.Quad)
+	local function finish()
+		if self.fadingPage ~= page then
+			return
+		end
+		self.fadingPage = nil
+		if page.scroller.Parent == group then
+			page.scroller.Parent = self.body
+		end
+		group.Visible = false
+	end
+	if tween then
+		tween.Completed:Once(function(state)
+			if state == Enum.PlaybackState.Completed then
+				finish()
+			end
+		end)
+	else
+		finish()
 	end
 end
 
@@ -8120,6 +11909,9 @@ function Window:Show()
 	self.root.Visible = true
 	self:_apply(false)
 	self.frame.Parent = self.fade
+	-- The window rises a few pixels as it fades in, and sinks as it leaves.
+	Animations.tween(self.fade, { Position = UDim2.fromOffset(0, if Animations.reducedMotion then 0 else 10) })
+	Animations.tween(self.fade, { Position = UDim2.fromOffset(0, 0) }, Theme.Motion.Popup)
 	local tween = Animations.tween(self.fade, { GroupTransparency = 0 }, Theme.Motion.Popup)
 	-- Render text directly once the fade ends; persistent CanvasGroups resample glyphs.
 	local function finish()
@@ -8151,6 +11943,7 @@ function Window:Hide()
 	self.popups:closeAll()
 	self:_setBlur(false)
 	self.frame.Parent = self.fade
+	Animations.tween(self.fade, { Position = UDim2.fromOffset(0, 8) }, Theme.Motion.Popup)
 	local tween = Animations.tween(self.fade, { GroupTransparency = 1 }, Theme.Motion.Popup)
 	Animations.tween(self.shadow, { GroupTransparency = 1 }, Theme.Motion.Popup)
 	local function finish()
@@ -8201,7 +11994,7 @@ function Window:SetMaximized(maximized: boolean)
 	end
 	self.maximized = maximized
 	self.minimized = false
-	self:_apply(false)
+	self:_apply(true)
 end
 
 function Window:Maximize()
@@ -8230,6 +12023,33 @@ end
 
 function Window:SetReducedMotion(reduced: boolean)
 	Animations.reducedMotion = reduced
+end
+
+-- Acrylic windows: how much of the blurred game shows through the window and its sidebar (0 solid, 1 clear).
+-- A solid window (Acrylic = false) keeps the value for later but stays opaque.
+function Window:SetGlass(transparency: number)
+	assert(type(transparency) == "number" and transparency == transparency and math.abs(transparency) < math.huge, "Glass transparency must be a finite number")
+	local alpha = math.clamp(transparency, 0, 1)
+	self.options.BackgroundTransparency = alpha
+	if self.destroyed or not self.options.Acrylic then
+		return
+	end
+	self.frame.BackgroundTransparency = alpha
+	self.sidebar:setGlass(sidebarAlpha(alpha))
+end
+
+-- Strength of the world blur behind the window while it is shown; 0 turns the blur off.
+function Window:SetBlurSize(size: number)
+	assert(type(size) == "number" and size == size and math.abs(size) < math.huge, "BlurSize must be a finite number")
+	self.options.BlurSize = math.clamp(size, 0, 56)
+	if self.visible and not self.destroyed then
+		self:_setBlur(true)
+	end
+end
+
+-- Accent for every window and theme this session; nil restores each theme's own (same as MacUI:SetAccent).
+function Window:SetAccent(color: Color3?)
+	Theme.setAccent(color)
 end
 
 function Window:SetScale(scale: number)
@@ -8343,6 +12163,11 @@ end
 
 function MacUI:SetReducedMotion(reduced: boolean)
 	Animations.reducedMotion = reduced
+end
+
+-- One accent colour across every theme this session; nil restores each theme's own.
+function MacUI:SetAccent(color: Color3?)
+	Theme.setAccent(color)
 end
 
 return MacUI

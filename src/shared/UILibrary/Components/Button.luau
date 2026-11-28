@@ -1,41 +1,48 @@
 local Core = script.Parent.Parent.Core
-local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
-local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 
+local HEIGHT = 28
+
+-- Primary: the one action a screen is for. Secondary: everything else. Ghost: low-emphasis (Cancel).
+-- Destructive: a quiet in-list warning. Danger: a filled, final confirmation.
 local VARIANTS = {
-	Primary = { rest = "Accent", hover = "Accent", text = "OnAccent", hoverAlpha = 0.12 },
-	Secondary = { rest = "SurfaceActive", hover = "SurfaceHover", text = "TextPrimary" },
-	Ghost = { rest = "SurfaceHover", hover = "SurfaceHover", text = "TextPrimary", restAlpha = 1 },
-	Destructive = { rest = "SurfaceActive", hover = "SurfaceHover", text = "Danger" },
+	Primary = { looks = Interact.Looks.Accent, text = "OnAccent" },
+	Secondary = { looks = Interact.Looks.Control, text = "TextPrimary" },
+	Ghost = { looks = Interact.Looks.Quiet, text = "TextPrimary" },
+	Destructive = { looks = Interact.Looks.Control, text = "Danger" },
+	Danger = { looks = Interact.Looks.Danger, text = "OnDanger" },
 }
 
 local Button = Control.extend("Button")
+Button.dimsWhenDisabled = true
+Button.Variants = VARIANTS
 
 -- Plain styled button, usable anywhere (dialogs, headers, inputs).
+-- Set button.Interactable = false to disable it; the fill and label fade on their own.
 function Button.make(options: { [string]: any }): TextButton
 	local variant = VARIANTS[options.Variant or "Secondary"] or VARIANTS.Secondary
-	local restAlpha = variant.restAlpha or 0
-	local height = options.Height or 28
+	local height = options.Height or HEIGHT
 
 	local button = Factory.button({
 		Name = options.Text or "Button",
 		Size = UDim2.fromOffset(options.Width or 0, height),
 		AutomaticSize = if options.Width then Enum.AutomaticSize.None else Enum.AutomaticSize.X,
-		BackgroundTransparency = restAlpha,
+		BackgroundTransparency = variant.looks.Idle[2] or 0,
 		LayoutOrder = options.LayoutOrder or 0,
-		Theme = { BackgroundColor3 = variant.rest },
+		Theme = { BackgroundColor3 = variant.looks.Idle[1] },
 	}, {
-		Factory.corner(Theme.get("RadiusControl") - 1),
+		Factory.corner("MD"),
 		Factory.padding(0, if options.Text then 12 else 6),
 		Factory.list(6, true, { HorizontalAlignment = Enum.HorizontalAlignment.Center }),
 	})
 
+	local icon
 	if options.Icon then
-		Icons.create({ Icon = options.Icon, Color = variant.text }, 16, { LayoutOrder = 1, Parent = button })
+		icon = Icons.create({ Icon = options.Icon, Color = variant.text }, 16, { LayoutOrder = 1, Parent = button })
 	end
 	local label
 	if options.Text then
@@ -51,33 +58,16 @@ function Button.make(options: { [string]: any }): TextButton
 		}, { Factory.new("UIFlexItem", { FlexMode = Enum.UIFlexMode.Shrink }) })
 	end
 
-	local hovered = false
-	local function paint()
-		local alpha = restAlpha
-		if hovered then
-			alpha = if variant.hoverAlpha then variant.hoverAlpha else 0
+	Interact.fill(button, variant.looks)
+	Interact.press(button, 0.97)
+	Interact.watch(button, function(state, animate)
+		local token = if state == "Disabled" then "TextDisabled" else variant.text
+		if label then
+			Interact.recolor(label, { TextColor3 = token }, if animate then Interact.duration(state) else nil)
 		end
-		Theme.bind(button, { BackgroundColor3 = if hovered then variant.hover else variant.rest })
-		Animations.tween(button, { BackgroundTransparency = alpha }, Theme.Motion.Hover)
-	end
-	button.MouseEnter:Connect(function()
-		hovered = true
-		paint()
-	end)
-	button.MouseLeave:Connect(function()
-		hovered = false
-		paint()
-	end)
-
-	local scale = Factory.new("UIScale", { Parent = button })
-	button.MouseButton1Down:Connect(function()
-		Animations.tween(scale, { Scale = 0.97 }, 0.08)
-	end)
-	button.MouseButton1Up:Connect(function()
-		Animations.tween(scale, { Scale = 1 }, 0.12)
-	end)
-	button.MouseLeave:Connect(function()
-		Animations.tween(scale, { Scale = 1 }, 0.12)
+		if icon and animate then
+			Icons.tint(icon, token)
+		end
 	end)
 
 	if options.Callback then

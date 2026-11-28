@@ -1,7 +1,9 @@
 local Core = script.Parent.Parent.Core
 local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
+local Animations = require(Core.Animations)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local Control = require(script.Parent.Control)
 
@@ -13,6 +15,7 @@ local IGNORED = {
 }
 
 local Keybind = Control.extend("Keybind")
+Keybind.dimsWhenDisabled = true
 
 function Keybind.new(ctx, parent, options)
 	local self = setmetatable(Control.new(ctx, parent, options), Keybind)
@@ -27,11 +30,20 @@ function Keybind.new(ctx, parent, options)
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, {
-		Factory.corner(7),
+		Factory.corner("MD"),
 		Factory.padding(0, 10),
 		Factory.new("UISizeConstraint", { MinSize = Vector2.new(54, 26) }),
 	})
 	self.chip = chip
+	Interact.fill(chip, Interact.Looks.Control, self.cleanup)
+	-- Lit and breathing while the control waits for a key.
+	self.ring = Factory.stroke("Accent", 1)
+	self.ring.Parent = chip
+	self.cleanup:add(function()
+		if self.stopPulse then
+			self.stopPulse()
+		end
+	end)
 
 	self.chipLabel = Factory.text({
 		Size = UDim2.fromScale(1, 1),
@@ -94,6 +106,17 @@ end
 
 function Keybind:_listen(on: boolean)
 	self.listening = on
+	if self.stopPulse then
+		self.stopPulse()
+		self.stopPulse = nil
+	end
+	if on then
+		-- The loop breathes away from the value it starts at, so settle on the lit ring first.
+		Animations.tween(self.ring, { Transparency = 0.1 })
+		self.stopPulse = Animations.loop(self.ring, { Transparency = 0.65 }, 0.7)
+	else
+		Animations.tween(self.ring, { Transparency = 1 }, Theme.Motion.Hover)
+	end
 	self:_render()
 end
 

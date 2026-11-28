@@ -5,13 +5,17 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
 local PopupManager = require(Overlays.PopupManager)
 local Control = require(script.Parent.Control)
 
 local ROW = 30
 local MAX_ROWS = 8
+-- A multi-select field names up to this many choices, then switches to a count.
+local MAX_NAMED = 2
 
 local Dropdown = Control.extend("Dropdown")
+Dropdown.dimsWhenDisabled = true
 
 local function label(option: any): string
 	return if type(option) == "table" then option.Label or tostring(option.Value) else tostring(option)
@@ -34,9 +38,9 @@ function Dropdown.new(ctx, parent, options)
 		self.widget.Size = UDim2.new(1, 0, 0, 32)
 		if self.titleLabel then
 			self.titleLabel.Size = UDim2.new(1, 0, 0, 16)
-			self.titleLabel.FontFace = Theme.Typography.Hint.FontFace
-			self.titleLabel.TextSize = Theme.Typography.Hint.TextSize
-			Theme.bind(self.titleLabel, { TextColor3 = "TextMuted" })
+			self.titleLabel.FontFace = Theme.Typography.Label.FontFace
+			self.titleLabel.TextSize = Theme.Typography.Label.TextSize
+			Theme.bind(self.titleLabel, { TextColor3 = "TextSecondary" })
 			self.descriptionLabel.Visible = false
 		end
 	end
@@ -49,7 +53,7 @@ function Dropdown.new(ctx, parent, options)
 		Parent = self.widget,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, {
-		Factory.corner(Theme.get("RadiusControl") - 1),
+		Factory.corner("MD"),
 		Factory.padding(0, 8, 0, 10),
 	})
 	self.field = field
@@ -59,18 +63,15 @@ function Dropdown.new(ctx, parent, options)
 		Parent = field,
 	})
 
-	Icons.create("down", 16, {
+	-- Turns over while the menu is open.
+	self.chevron = Icons.create("down", 16, {
+		Name = "Chevron",
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.fromScale(1, 0.5),
 		Parent = field,
 	})
 
-	self.cleanup:connect(field.MouseEnter, function()
-		Theme.bind(field, { BackgroundColor3 = "SurfaceHover" })
-	end)
-	self.cleanup:connect(field.MouseLeave, function()
-		Theme.bind(field, { BackgroundColor3 = "SurfaceActive" })
-	end)
+	Interact.fill(field, Interact.Looks.Control, self.cleanup)
 
 	local default = options.Default
 	if self.multi then
@@ -109,8 +110,13 @@ function Dropdown:_isSelected(value: any): boolean
 end
 
 function Dropdown:_renderValue()
-	self.valueLabel.Text = self:stateText() or "Select"
-	Theme.bind(self.valueLabel, { TextColor3 = if self:stateText() then "TextPrimary" else "TextMuted" })
+	local text = self:stateText()
+	-- A long comma list would be cut off mid-word, so the field counts instead.
+	if text and self.multi and #self:GetValue() > MAX_NAMED then
+		text = `{#self:GetValue()} selected`
+	end
+	self.valueLabel.Text = text or self.options.Placeholder or "Select"
+	Theme.bind(self.valueLabel, { TextColor3 = if text then "TextPrimary" else "TextMuted" })
 end
 
 function Dropdown:stateText(): string?
@@ -263,7 +269,7 @@ function Dropdown:Open()
 				Parent = list,
 				Theme = { BackgroundColor3 = "PaletteSelected" },
 			}, {
-				Factory.corner(7),
+				Factory.corner("SM"),
 				Factory.padding(0, 10),
 			})
 			Factory.text({
@@ -350,6 +356,7 @@ function Dropdown:Open()
 			surface.Size = UDim2.fromOffset(math.max(1, math.round(self.field.AbsoluteSize.X / self.ctx.popups.scale)), 0)
 		end)
 	end
+	Animations.tween(self.chevron, { Rotation = 180 }, Theme.Motion.Dropdown)
 	self.popup = self.ctx.popups:open({
 		content = surface,
 		anchor = self.field,
@@ -359,6 +366,7 @@ function Dropdown:Open()
 			stopKeys()
 			self.popup = nil
 			self.renderList = nil
+			Animations.tween(self.chevron, { Rotation = 0 }, Theme.Motion.Dropdown)
 		end,
 	})
 end

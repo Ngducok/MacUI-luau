@@ -29,4 +29,9 @@ function MacUI:SetReducedMotion(reduced: boolean)
 	Animations.reducedMotion = reduced
 end
 
+-- One accent colour across every theme this session; nil restores each theme's own.
+function MacUI:SetAccent(color: Color3?)
+	Theme.setAccent(color)
+end
+
 return MacUI

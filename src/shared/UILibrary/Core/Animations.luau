@@ -18,7 +18,14 @@ local function cancel(inst: Instance, goal: { [string]: any })
 	end
 end
 
-function Animations.tween(inst: Instance, goal: { [string]: any }, duration: number?, style: Enum.EasingStyle?): Tween?
+-- A newer tween on the same property always wins; no duration (or reduced motion) applies the goal at once.
+function Animations.tween(
+	inst: Instance,
+	goal: { [string]: any },
+	duration: number?,
+	style: Enum.EasingStyle?,
+	direction: Enum.EasingDirection?
+): Tween?
 	cancel(inst, goal)
 	if Animations.reducedMotion or not duration or duration <= 0 then
 		for prop, value in goal do
@@ -29,7 +36,7 @@ function Animations.tween(inst: Instance, goal: { [string]: any }, duration: num
 
 	local tween = TweenService:Create(
 		inst,
-		TweenInfo.new(duration, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		TweenInfo.new(duration, style or Enum.EasingStyle.Quint, direction or Enum.EasingDirection.Out),
 		goal
 	)
 	local props = running[inst] or {}
@@ -51,6 +58,35 @@ function Animations.spin(inst: GuiObject): () -> ()
 	return function()
 		tween:Cancel()
 		inst.Rotation = 0
+	end
+end
+
+-- Breathes between the current values and `goal` until the returned function is called, which restores the start.
+function Animations.loop(inst: Instance, goal: { [string]: any }, period: number?): () -> ()
+	if Animations.reducedMotion then
+		return function() end
+	end
+	cancel(inst, goal)
+	local start = {}
+	for prop in goal do
+		start[prop] = inst[prop]
+	end
+	local tween = TweenService:Create(
+		inst,
+		TweenInfo.new(period or 0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+		goal
+	)
+	tween:Play()
+	local stopped = false
+	return function()
+		if stopped then
+			return
+		end
+		stopped = true
+		tween:Cancel()
+		for prop, value in start do
+			inst[prop] = value
+		end
 	end
 end
 

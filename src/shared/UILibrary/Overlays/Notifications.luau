@@ -3,6 +3,7 @@ local Theme = require(Core.Theme)
 local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Cleanup = require(Core.Cleanup)
 local Util = require(Core.Util)
 
@@ -70,6 +71,7 @@ function Notifications:notify(options: Options)
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		Position = UDim2.fromOffset(WIDTH + 24, 0),
+		BackgroundTransparency = Theme.Glass.Overlay,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		Parent = slot,
@@ -85,7 +87,13 @@ function Notifications:notify(options: Options)
 		Factory.padding(12, 14),
 	})
 
-	Icons.create({ Icon = kind[1], Color = kind[2] }, 18, { Position = UDim2.fromOffset(0, 1), Parent = card })
+	local glyph = Icons.create({ Icon = kind[1], Color = kind[2] }, 18, {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(9, 10),
+		Parent = card,
+	})
+	-- The icon lands a beat after the card, so the kind of message registers.
+	local glyphScale = Factory.new("UIScale", { Scale = if Animations.reducedMotion then 1 else 0.6, Parent = glyph })
 	local text = Factory.new("Frame", {
 		Position = UDim2.fromOffset(28, 0),
 		Size = UDim2.new(1, -52, 0, 0),
@@ -113,12 +121,30 @@ function Notifications:notify(options: Options)
 		})
 	end
 
+	local duration = options.Duration or 4
+	-- Drains while the toast is on screen, so it is clear when it will leave by itself.
+	local timer
+	if duration > 0 and not Animations.reducedMotion then
+		timer = Factory.new("Frame", {
+			Name = "Timer",
+			AnchorPoint = Vector2.new(0, 1),
+			Position = UDim2.new(0, 0, 1, 7),
+			Size = UDim2.new(1, 0, 0, 2),
+			BackgroundTransparency = 0.45,
+			Parent = card,
+			Theme = { BackgroundColor3 = kind[2] },
+		}, { Factory.corner(1) })
+	end
+
 	local closed = false
+	-- Bumped whenever the countdown is paused, restarted or retired, so stale timers do nothing.
+	local countdown = 0
 	local function close()
 		if closed then
 			return
 		end
 		closed = true
+		countdown += 1
 		local index = table.find(self.active, close)
 		if index then
 			table.remove(self.active, index)
@@ -161,17 +187,53 @@ function Notifications:notify(options: Options)
 	end
 
 	local closeButton = Factory.button({
+		Name = "Close",
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.fromOffset(18, 18),
+		Position = UDim2.new(1, 3, 0, -3),
+		Size = UDim2.fromOffset(24, 24),
 		Parent = card,
-	})
+		Theme = { BackgroundColor3 = "SurfaceHover" },
+	}, { Factory.corner("SM") })
 	Icons.create({ Icon = "x", Color = "TextMuted" }, 14, {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Parent = closeButton,
 	})
+	Interact.fill(closeButton, Interact.Looks.Quiet)
 	closeButton.Activated:Connect(close)
+
+	-- The countdown waits while the pointer rests on the toast, then resumes with what was left.
+	local remaining, startedAt = duration, nil
+	local function resume()
+		if closed or duration <= 0 or startedAt then
+			return
+		end
+		countdown += 1
+		local mine = countdown
+		startedAt = os.clock()
+		if timer then
+			Animations.tween(timer, { Size = UDim2.new(0, 0, 0, 2) }, remaining, Enum.EasingStyle.Linear)
+		end
+		task.delay(remaining, function()
+			if mine == countdown then
+				close()
+			end
+		end)
+	end
+	local function pause()
+		if closed or not startedAt then
+			return
+		end
+		countdown += 1
+		remaining = math.max(0.6, remaining - (os.clock() - startedAt))
+		startedAt = nil
+		if timer then
+			-- Re-applying the current size cancels the running tween and holds the bar where it is.
+			Animations.tween(timer, { Size = timer.Size })
+		end
+	end
+	card.MouseEnter:Connect(pause)
+	card.MouseLeave:Connect(resume)
 
 	task.defer(function()
 		if closed then
@@ -180,6 +242,7 @@ function Notifications:notify(options: Options)
 		local height = math.round(card.AbsoluteSize.Y / math.max(self.uiScale.Scale, 0.01))
 		local tween = Animations.tween(slot, { Size = UDim2.new(1, 0, 0, height) }, Theme.Motion.Notify)
 		Animations.tween(card, { Position = UDim2.fromOffset(0, 0) }, Theme.Motion.Notify, Enum.EasingStyle.Quint)
+		Animations.tween(glyphScale, { Scale = 1 }, Theme.Motion.Notify + 0.12, Enum.EasingStyle.Back)
 		local function fit()
 			if not closed then
 				slot.AutomaticSize = Enum.AutomaticSize.Y
@@ -198,10 +261,7 @@ function Notifications:notify(options: Options)
 		self.active[1]()
 	end
 
-	local duration = options.Duration or 4
-	if duration > 0 then
-		task.delay(duration, close)
-	end
+	resume()
 	return close
 end
 

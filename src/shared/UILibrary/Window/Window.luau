@@ -9,6 +9,8 @@ local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
 local Input = require(Core.Input)
+local Interact = require(Core.Interact)
+local Shadow = require(Core.Shadow)
 local Store = require(Core.Store)
 local Registry = require(Core.Registry)
 local Util = require(Core.Util)
@@ -28,9 +30,21 @@ local HEADER = 48
 local MARGIN = 12
 local NARROW = 680
 local MIN_SCALE = 0.95
+-- Touch screens whose short side is at most this are phones: the window adapts its size, not just its scale.
+local COMPACT_VIEWPORT = 600
+-- Short side (px) at which a phone shows the interface at full size; smaller phones scale down from here.
+local COMPACT_REFERENCE = 420
+local COMPACT_MIN_SCALE = 0.72
+-- Room around the window for its drop shadow; the shadow group clips at its own bounds.
+local SHADOW_PAD = 48
 
 local Window = {}
 Window.__index = Window
+
+-- The sidebar's glass follows the window's, scaled from their default pairing (Theme.Glass).
+local function sidebarAlpha(alpha: number): number
+	return math.clamp(Theme.Glass.Sidebar * alpha / Theme.Glass.Window, 0, 0.9)
+end
 
 export type Options = {
 	Title: string?,
@@ -76,10 +90,11 @@ function Window.new(options: Options)
 		ToggleKey = Enum.KeyCode.RightShift,
 		AutoScale = true,
 		BlurEnabled = true,
-		BlurSize = 14,
+		-- The glass only frosts what the blur softens; a stronger blur keeps text over busy scenes legible.
+		BlurSize = 20,
 		BlurTweenTime = 0.18,
 		Acrylic = true,
-		BackgroundTransparency = 0.1,
+		BackgroundTransparency = Theme.Glass.Window,
 	}, options)
 	local account = Account.resolve(options)
 	for _, key in { "MobileTouchDrag", "MobileToggleButton" } do
@@ -155,6 +170,8 @@ function Window.new(options: Options)
 		store = store,
 		registry = registry,
 		popups = self.popups,
+		-- Sections and tiles frost over an Acrylic window; a solid window keeps them solid too.
+		glass = options.Acrylic == true,
 		scale = function()
 			return self.scale
 		end,
@@ -179,6 +196,11 @@ function Window.new(options: Options)
 
 	self.cleanup:connect(self.safeArea:GetPropertyChangedSignal("AbsoluteSize"), function()
 		self:_apply(false)
+		if self.compact and not self.maximized then
+			-- A rotated phone gets a window refitted to the new screen, so put it back in the middle.
+			self.position = (self.safeArea.AbsoluteSize - self.size * self.scale) / 2
+			self:_apply(false)
+		end
 	end)
 	self.position = Vector2.zero
 	self:_apply(false)
@@ -205,7 +227,8 @@ end
 function Window:_buildFrame()
 	local options = self.options
 	local radius = Theme.get("RadiusWindow")
-	local alpha = if options.Acrylic then options.BackgroundTransparency else 0
+	local glass = options.Acrylic == true
+	local alpha = if glass then options.BackgroundTransparency else 0
 
 	self.root = Factory.new("Frame", {
 		Name = "WindowRoot",
@@ -227,22 +250,26 @@ function Window:_buildFrame()
 	self.shadow = Factory.new("CanvasGroup", {
 		Name = "Shadow",
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 0.5, 6),
-		Size = UDim2.new(1, 32, 1, 32),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, SHADOW_PAD * 2, 1, SHADOW_PAD * 2),
 		BackgroundTransparency = 1,
 		GroupTransparency = 1,
 		Parent = self.root,
 	})
-	for _, inset in { 0, 6, 12 } do
-		Factory.new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.new(1, -inset * 2, 1, -inset * 2),
-			BackgroundTransparency = 0.96,
-			Parent = self.shadow,
-			Theme = { BackgroundColor3 = "Shadow" },
-		}, { Factory.corner(radius + 16 - inset) })
-	end
+	-- The layers hang off a frame matching the window, so the halo follows it through resize and minimize.
+	local shadowHost = Factory.new("Frame", {
+		Name = "WindowBounds",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.new(1, -SHADOW_PAD * 2, 1, -SHADOW_PAD * 2),
+		BackgroundTransparency = 1,
+		Parent = self.shadow,
+	})
+	-- Glass casts an outline halo: as dense along the top edge as the bottom, so a little lighter, and one
+	-- layer per pixel of spread so it fades smoothly instead of in visible rings. It stays inside SHADOW_PAD.
+	self.cleanup:add(Shadow.new(shadowHost, Util.merge(Shadow.Presets.Large, if glass
+		then { Radius = radius, Outline = true, Spread = 40, Layers = 40, Strength = 0.85 }
+		else { Radius = radius })))
 
 	self.frame = Factory.new("Frame", {
 		Name = "Window",
@@ -255,24 +282,27 @@ function Window:_buildFrame()
 		Theme = { BackgroundColor3 = "Background" },
 	}, {
 		Factory.corner(radius),
-		Factory.stroke("Border", 0.15),
+		if glass then Factory.rim() else Factory.stroke("Border", 0.15),
 	})
 
-	if options.Acrylic then
+	if glass then
+		-- Light falling on the glass from the top-left corner.
 		Factory.new("Frame", {
 			Name = "Sheen",
 			Size = UDim2.fromScale(1, 1),
-			BackgroundTransparency = 0.965,
+			BackgroundTransparency = Theme.Glass.Sheen,
+			Interactable = false,
 			ZIndex = 0,
 			Parent = self.frame,
 			Theme = { BackgroundColor3 = "Sheen" },
 		}, {
 			Factory.corner(radius),
 			Factory.new("UIGradient", {
-				Rotation = 90,
+				Rotation = 45,
 				Transparency = NumberSequence.new({
 					NumberSequenceKeypoint.new(0, 0),
-					NumberSequenceKeypoint.new(0.35, 0.85),
+					NumberSequenceKeypoint.new(0.3, 0.7),
+					NumberSequenceKeypoint.new(0.6, 1),
 					NumberSequenceKeypoint.new(1, 1),
 				}),
 			}),
@@ -281,7 +311,9 @@ function Window:_buildFrame()
 
 	self.sidebar = self.cleanup:add(Sidebar.new(self, self.frame, {
 		Width = 232,
-		Transparency = if options.Acrylic then math.max(0, alpha - 0.1) else 0,
+		-- Follows the window's own transparency, so BackgroundTransparency stays the one glass control.
+		Transparency = if glass then sidebarAlpha(alpha) else 0,
+		Glass = glass,
 		Title = options.Title,
 		Subtitle = options.Subtitle,
 		Icon = options.Icon,
@@ -318,19 +350,27 @@ function Window:_buildFrame()
 	local nav = Factory.new("Frame", {
 		Name = "History",
 		Size = UDim2.fromOffset(65, 28),
+		BackgroundTransparency = if glass then Theme.Glass.Pane else 0,
 		LayoutOrder = 1,
 		Parent = header,
-		Theme = { BackgroundColor3 = "Sidebar" },
+		Theme = { BackgroundColor3 = if glass then "Surface" else "Sidebar" },
 	}, {
 		Factory.corner(14),
-		Factory.stroke("Border", 0.35),
+		if glass then Factory.rim() else Factory.stroke("Border", 0.35),
 	})
 	local function navButton(icon: string, x: number)
 		local button = Factory.button({
 			Position = UDim2.fromOffset(x, 0),
 			Size = UDim2.fromOffset(32, 28),
 			Parent = nav,
-		})
+			Theme = { BackgroundColor3 = "ControlHover" },
+		}, { Factory.corner(14) })
+		Interact.fill(button, {
+			Idle = { "ControlHover", 1 },
+			Hover = { "ControlHover", 0.35 },
+			Press = { "ControlPress", 0 },
+			Disabled = { "ControlHover", 1 },
+		}, self.cleanup)
 		local glyph = Icons.create({ Icon = icon, Color = "TextPrimary" }, 18, {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
@@ -412,12 +452,24 @@ function Window:_buildFrame()
 		Parent = main,
 	})
 
-	self.emptyState = Factory.text({
-		Text = "Add a page with Window:AddPage() to get started.",
-		TextXAlignment = Enum.TextXAlignment.Center,
+	self.emptyState = Display.empty({
+		Icon = "sidebar",
+		Title = "No pages yet",
+		Hint = "Add a page with Window:AddPage() to get started.",
+	})
+	self.emptyState.Size = UDim2.fromScale(1, 1)
+	self.emptyState.Parent = self.body
+
+	-- Carries an incoming page while it fades in, then hands it back to the body: a CanvasGroup resamples
+	-- text, so pages only live in it for the transition. Fading the page itself lets the glass show through;
+	-- a veil in the window colour laid over the page would flash darker than the see-through window.
+	self.pageFade = Factory.new("CanvasGroup", {
+		Name = "PageFade",
 		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		GroupTransparency = 1,
+		Visible = false,
 		Parent = self.body,
-		Theme = { TextColor3 = "TextMuted" },
 	})
 
 	self.scrim = Factory.button({
@@ -446,7 +498,7 @@ function Window:_toggleOptions()
 	local menu = PopupManager.surface(212, { Name = "WindowOptions" })
 	Factory.padding(4).Parent = menu
 	local row = Factory.button({ Name = "AutoCensorUser", Size = UDim2.fromOffset(204, 32), Parent = menu,
-		Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner(6) })
+		Theme = { BackgroundColor3 = "SurfaceHover" } }, { Factory.corner("SM") })
 	local check = Icons.create("check", 16, { Position = UDim2.fromOffset(8, 8), Parent = row })
 	Factory.text({ Text = "Auto Censor User", Position = UDim2.fromOffset(32, 0),
 		Size = UDim2.new(1, -40, 1, 0), Parent = row })
@@ -527,12 +579,11 @@ function Window:_fitScale(vp: Vector2): number
 	if not self.options.AutoScale then
 		return self.options.Scale
 	end
-	if UserInputService.TouchEnabled and math.min(vp.X, vp.Y) <= 600 then
-		-- Fit the requested size, not the resized window: free resize must still change its visible size.
-		local requested = self.options.Size or UDim2.fromOffset(860, 520)
-		return math.min(self.options.Scale, 0.7,
-			(vp.X - MARGIN * 2) / math.max(requested.X.Offset, self.minSize.X),
-			(vp.Y - MARGIN * 2) / math.max(requested.Y.Offset, self.minSize.Y))
+	if UserInputService.TouchEnabled and math.min(vp.X, vp.Y) <= COMPACT_VIEWPORT then
+		-- Phones keep text and touch targets readable: the scale follows the short side of the screen
+		-- only, and the window gives up size to fit (see _apply) instead of shrinking its contents.
+		-- It never depends on the window's own size, so free resize cannot cancel itself.
+		return math.min(self.options.Scale, math.clamp(math.min(vp.X, vp.Y) / COMPACT_REFERENCE, COMPACT_MIN_SCALE, 1))
 	end
 	local fit = math.min((vp.X - MARGIN * 2) / self.minSize.X, (vp.Y - MARGIN * 2) / self.minSize.Y)
 	return math.min(self.options.Scale, math.max(MIN_SCALE, fit))
@@ -547,20 +598,28 @@ function Window:_apply(animate: boolean?)
 	local scale = self:_fitScale(vp)
 	self.scale = scale
 	local room = Vector2.new(math.floor((vp.X - MARGIN * 2) / scale), math.floor((vp.Y - MARGIN * 2) / scale))
+	self.compact = self.options.AutoScale == true and UserInputService.TouchEnabled == true
+		and math.min(vp.X, vp.Y) <= COMPACT_VIEWPORT
 
 	if self.maximized then
 		self.size = room
 		self.position = Vector2.new(MARGIN, MARGIN)
 	else
-		self.size = Vector2.new(math.round(math.max(self.size.X, self.minSize.X)), math.round(math.max(self.size.Y, self.minSize.Y)))
+		local width, height = math.max(self.size.X, self.minSize.X), math.max(self.size.Y, self.minSize.Y)
+		if self.compact then
+			-- A phone window is never larger than the screen, even where that is below the desktop minimum.
+			width, height = math.min(width, room.X), math.min(height, room.Y)
+		end
+		self.size = Vector2.new(math.round(width), math.round(height))
 	end
 
 	local height = if self.minimized then HEADER else self.size.Y
+	local motion = if animate then Theme.Motion.Minimize else nil
 
 	Animations.tween(self.uiScale, { Scale = scale })
-	self.root.Position = UDim2.fromOffset(math.round(self.position.X), math.round(self.position.Y))
+	Animations.tween(self.root, { Position = UDim2.fromOffset(math.round(self.position.X), math.round(self.position.Y)) }, motion)
 	local target = UDim2.fromOffset(math.round(self.size.X), math.round(height))
-	Animations.tween(self.root, { Size = target }, if animate then Theme.Motion.Minimize else nil)
+	Animations.tween(self.root, { Size = target }, motion)
 
 	local narrow = self.size.X < NARROW
 	local sidebarWidth = if narrow then math.min(232, self.size.X) else math.clamp(math.round(self.size.X * 0.27), 220, 240)
@@ -590,6 +649,7 @@ function Window:_layoutDrawer()
 		controls.Position = UDim2.fromOffset(16, 15)
 	end
 	self.menuButton.Visible = self.narrow
+	self.sidebar:setOverlay(self.narrow)
 	if self.narrow then
 		self.main.Position = UDim2.new()
 		self.main.Size = UDim2.fromScale(1, 1)
@@ -693,6 +753,7 @@ function Window:SelectPage(id: string, skipHistory: boolean?)
 		end
 		self.current = page
 		page:_show(true)
+		self:_revealPage(page)
 		self.titleLabel.Text = page.options.Title
 		self.descriptionLabel.Text = page.options.Description or ""
 		for _, label in { self.titleLabel, self.descriptionLabel } do
@@ -716,6 +777,51 @@ function Window:SelectPage(id: string, skipHistory: boolean?)
 	end
 	if self.narrow then
 		self:_toggleDrawer(false)
+	end
+end
+
+-- Fades the incoming page in from transparent, inside the temporary page fade group.
+function Window:_revealPage(page)
+	local group = self.pageFade
+	if not group then
+		return
+	end
+	local previous = self.fadingPage
+	if previous then
+		-- A page switch mid-fade hands the earlier page back before the next one takes the group.
+		self.fadingPage = nil
+		if previous.scroller.Parent == group then
+			previous.scroller.Parent = self.body
+		end
+	end
+	-- While the window itself fades in, its fade already reveals the page; skip a nested group then.
+	if Animations.reducedMotion or not self.visible or self.frame.Parent ~= self.root then
+		group.Visible = false
+		return
+	end
+	self.fadingPage = page
+	page.scroller.Parent = group
+	group.Visible = true
+	Animations.tween(group, { GroupTransparency = 1 })
+	local tween = Animations.tween(group, { GroupTransparency = 0 }, Theme.Motion.Page, Enum.EasingStyle.Quad)
+	local function finish()
+		if self.fadingPage ~= page then
+			return
+		end
+		self.fadingPage = nil
+		if page.scroller.Parent == group then
+			page.scroller.Parent = self.body
+		end
+		group.Visible = false
+	end
+	if tween then
+		tween.Completed:Once(function(state)
+			if state == Enum.PlaybackState.Completed then
+				finish()
+			end
+		end)
+	else
+		finish()
 	end
 end
 
@@ -768,6 +874,9 @@ function Window:Show()
 	self.root.Visible = true
 	self:_apply(false)
 	self.frame.Parent = self.fade
+	-- The window rises a few pixels as it fades in, and sinks as it leaves.
+	Animations.tween(self.fade, { Position = UDim2.fromOffset(0, if Animations.reducedMotion then 0 else 10) })
+	Animations.tween(self.fade, { Position = UDim2.fromOffset(0, 0) }, Theme.Motion.Popup)
 	local tween = Animations.tween(self.fade, { GroupTransparency = 0 }, Theme.Motion.Popup)
 	-- Render text directly once the fade ends; persistent CanvasGroups resample glyphs.
 	local function finish()
@@ -799,6 +908,7 @@ function Window:Hide()
 	self.popups:closeAll()
 	self:_setBlur(false)
 	self.frame.Parent = self.fade
+	Animations.tween(self.fade, { Position = UDim2.fromOffset(0, 8) }, Theme.Motion.Popup)
 	local tween = Animations.tween(self.fade, { GroupTransparency = 1 }, Theme.Motion.Popup)
 	Animations.tween(self.shadow, { GroupTransparency = 1 }, Theme.Motion.Popup)
 	local function finish()
@@ -849,7 +959,7 @@ function Window:SetMaximized(maximized: boolean)
 	end
 	self.maximized = maximized
 	self.minimized = false
-	self:_apply(false)
+	self:_apply(true)
 end
 
 function Window:Maximize()
@@ -878,6 +988,33 @@ end
 
 function Window:SetReducedMotion(reduced: boolean)
 	Animations.reducedMotion = reduced
+end
+
+-- Acrylic windows: how much of the blurred game shows through the window and its sidebar (0 solid, 1 clear).
+-- A solid window (Acrylic = false) keeps the value for later but stays opaque.
+function Window:SetGlass(transparency: number)
+	assert(type(transparency) == "number" and transparency == transparency and math.abs(transparency) < math.huge, "Glass transparency must be a finite number")
+	local alpha = math.clamp(transparency, 0, 1)
+	self.options.BackgroundTransparency = alpha
+	if self.destroyed or not self.options.Acrylic then
+		return
+	end
+	self.frame.BackgroundTransparency = alpha
+	self.sidebar:setGlass(sidebarAlpha(alpha))
+end
+
+-- Strength of the world blur behind the window while it is shown; 0 turns the blur off.
+function Window:SetBlurSize(size: number)
+	assert(type(size) == "number" and size == size and math.abs(size) < math.huge, "BlurSize must be a finite number")
+	self.options.BlurSize = math.clamp(size, 0, 56)
+	if self.visible and not self.destroyed then
+		self:_setBlur(true)
+	end
+end
+
+-- Accent for every window and theme this session; nil restores each theme's own (same as MacUI:SetAccent).
+function Window:SetAccent(color: Color3?)
+	Theme.setAccent(color)
 end
 
 function Window:SetScale(scale: number)

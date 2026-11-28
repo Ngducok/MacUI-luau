@@ -64,8 +64,16 @@ function Factory.button(props: { [string]: any }?, children: { Instance }?): Tex
 	return Factory.new("TextButton", merged, children)
 end
 
-function Factory.corner(radius: number): UICorner
+-- radius: pixels, or a corner-scale name ("XS" | "SM" | "MD" | "LG" | "XL" | "Card" | "Control" | "Window").
+function Factory.corner(radius: number | string): UICorner
+	if type(radius) == "string" then
+		radius = Theme.get("Radius" .. radius)
+	end
 	return Factory.new("UICorner", { CornerRadius = UDim.new(0, radius) })
+end
+
+function Factory.round(): UICorner
+	return Factory.new("UICorner", { CornerRadius = UDim.new(1, 0) })
 end
 
 function Factory.stroke(token: any?, transparency: number?): UIStroke
@@ -75,6 +83,20 @@ function Factory.stroke(token: any?, transparency: number?): UIStroke
 		Transparency = transparency or 0,
 		Theme = { Color = token or "Border" },
 	})
+end
+
+-- Glass edge: a hairline that catches light along the top and dims down the sides (theme token GlassRim, a
+-- ColorSequence from top to bottom). Opaque on purpose: Roblox draws a stroke's rounded corners over the ends
+-- of its straight edges, so a translucent stroke doubles up at every corner and the corners glow.
+function Factory.rim(): UIStroke
+	local stroke = Factory.new("UIStroke", {
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Thickness = 1,
+		-- White, so the gradient's colours show as they are.
+		Color = Color3.fromRGB(255, 255, 255),
+	})
+	Factory.new("UIGradient", { Rotation = 90, Parent = stroke, Theme = { Color = "GlassRim" } })
+	return stroke
 end
 
 function Factory.padding(top: number, right: number?, bottom: number?, left: number?): UIPadding

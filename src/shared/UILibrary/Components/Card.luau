@@ -5,6 +5,7 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Util = require(Core.Util)
 local PopupManager = require(Overlays.PopupManager)
 local Components = script.Parent
@@ -15,9 +16,12 @@ local AnimatedImage = require(Components.AnimatedImage)
 local CONTROLS = {
 	Toggle = require(Components.Toggle),
 	Slider = require(Components.Slider),
+	Stepper = require(Components.Stepper),
+	Segmented = require(Components.Segmented),
 	Dropdown = require(Components.Dropdown),
 	PrioritySelector = require(Components.PrioritySelector),
 	UpdateLog = require(Components.UpdateLog),
+	AutoPlay = require(Components.AutoPlayFeature),
 	Button = require(Components.Button),
 	Input = require(Components.Input),
 	Keybind = require(Components.Keybind),
@@ -43,6 +47,7 @@ export type Options = {
 	Icon: any?,
 	AnimatedIcon: { [string]: any }?,
 	Badge: string?,
+	BadgeKind: string?,
 	Collapsible: boolean?,
 	DefaultExpanded: boolean?,
 	Toggle: boolean?,
@@ -73,6 +78,7 @@ function Card.new(section, options: Options)
 		end
 	end
 	local grid = section.grid
+	local glass = grid and ctx.glass == true
 	local self = setmetatable({
 		section = section,
 		options = options,
@@ -82,6 +88,8 @@ function Card.new(section, options: Options)
 		visible = true,
 		disabled = false,
 		grid = grid,
+		-- A grid tile is its own surface: frosted glass on an Acrylic window, otherwise solid.
+		tileAlpha = if glass then Theme.Glass.Tile else 0.04,
 		compactDropdowns = options.Layout == "CompactGrid",
 		collapsible = options.Collapsible == true or grid,
 	}, Card)
@@ -114,7 +122,7 @@ function Card.new(section, options: Options)
 		Name = options.Id or options.Title,
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = if grid then Enum.AutomaticSize.None else Enum.AutomaticSize.Y,
-		BackgroundTransparency = if grid then 0.04 else 1,
+		BackgroundTransparency = if grid then self.tileAlpha else 1,
 		LayoutOrder = section.order,
 		ClipsDescendants = grid,
 		Parent = section.container,
@@ -122,7 +130,7 @@ function Card.new(section, options: Options)
 	}, {
 		Factory.list(0, false, { HorizontalAlignment = Enum.HorizontalAlignment.Center }),
 		if grid then Factory.corner(Theme.get("RadiusCard") - 2) else nil,
-		if grid then Factory.stroke("Border", 0.5) else nil,
+		if glass then Factory.rim() elseif grid then Factory.stroke("Border", 0.5) else nil,
 	}))
 	self.Instance:SetAttribute("NoWindowDrag", self.collapsible or options.NavigateTo ~= nil or options.Toggle == true)
 
@@ -180,19 +188,24 @@ function Card:_buildHeader()
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 1,
 		LayoutOrder = 1,
-		Active = self.collapsible or options.NavigateTo ~= nil,
+		-- A plain toggle row is one big switch: pressing anywhere on it flips the feature.
+		Active = self.collapsible or options.NavigateTo ~= nil or options.Toggle == true,
 		Parent = self.Instance,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
 	}, {
 		Factory.padding(if options.Description then 9 else 12, PAD_X),
-		Factory.new("UISizeConstraint", { MinSize = Vector2.new(0, 44) }),
+		-- A 44px row at least. With AutomaticSize, Roblox applies MinSize to the content and adds the padding
+		-- on top, so the minimum leaves the padding out (a bare 44 made title-only rows 68px tall).
+		Factory.new("UISizeConstraint", { MinSize = Vector2.new(0, 44 - (if options.Description then 9 else 12) * 2) }),
 		Factory.list(10, not grid, {
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			HorizontalFlex = if grid then nil else Enum.UIFlexAlignment.None,
 		}),
+		-- Rounds the hover highlight so it follows the group's corners.
+		if grid then nil else Factory.corner("LG"),
 	})
 	self.header = header
-	header:SetAttribute("NoWindowDrag", self.collapsible or options.NavigateTo ~= nil)
+	header:SetAttribute("NoWindowDrag", self.collapsible or options.NavigateTo ~= nil or options.Toggle == true)
 
 	if options.AnimatedIcon then
 		local anim = AnimatedImage.new(Util.merge(options.AnimatedIcon, { Size = UDim2.fromOffset(ICON + 4, ICON + 4) }))
@@ -284,7 +297,7 @@ function Card:_buildHeader()
 	end
 
 	if options.Badge then
-		self:SetBadge(options.Badge)
+		self:SetBadge(options.Badge, options.BadgeKind)
 	end
 
 	if self.collapsible or options.NavigateTo then
@@ -296,26 +309,31 @@ function Card:_buildHeader()
 			Parent = self.actions,
 		})
 		self.chevron = chevron
+	end
 
-		self.cleanup:connect(header.MouseEnter, function()
-			Animations.tween(header, { BackgroundTransparency = if grid then 1 else 0.6 }, Theme.Motion.Hover)
-			if grid then
-				Theme.bind(self.Instance, { BackgroundColor3 = "SurfaceHover" })
-			end
-		end)
-		self.cleanup:connect(header.MouseLeave, function()
-			Animations.tween(header, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-			if grid then
-				Theme.bind(self.Instance, { BackgroundColor3 = "Surface" })
-			end
-		end)
+	if self.collapsible or options.NavigateTo or options.Toggle then
+		if grid then
+			-- A tile lights up as a whole; its header only covers the top of it. Glass frosts denser under the pointer.
+			local alpha = self.tileAlpha
+			Interact.fill(header, {
+				Idle = { "Surface", alpha },
+				Hover = { "SurfaceHover", math.max(0.04, alpha - 0.12) },
+				Press = { "SurfaceActive", math.max(0.04, alpha - 0.2) },
+				Disabled = { "Surface", alpha },
+			}, self.cleanup, self.Instance)
+		else
+			Interact.fill(header, Interact.Looks.Row, self.cleanup)
+		end
 		self.cleanup:connect(header.Activated, function()
-			if not self.disabled then
-				if options.NavigateTo then
-					self.section.page.window:SelectPage(options.NavigateTo)
-				else
-					self:SetExpanded(not self:IsExpanded())
-				end
+			if self.disabled then
+				return
+			end
+			if options.NavigateTo then
+				self.section.page.window:SelectPage(options.NavigateTo)
+			elseif self.collapsible then
+				self:SetExpanded(not self:IsExpanded())
+			elseif self.enabledId then
+				self.ctx.store:set(self.enabledId, not self.ctx.store:get(self.enabledId))
 			end
 		end)
 	end
@@ -358,15 +376,25 @@ function Card:_buildBody()
 			Parent = inner,
 		})
 		self.cleanup:connect(inner:GetPropertyChangedSignal("AbsoluteSize"), function() self:_fitDropdownGrid() end)
+		-- Fires when a field is shown or hidden; the height itself never depends on rendered measurements.
 		self.cleanup:connect(self.dropdownLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
-			-- Both absolute measurements include ancestor UIScale; convert back to layout pixels once.
-			local scale = self.dropdownLayout.AbsoluteCellSize.Y / 54
-			if scale <= 0 then return end
-			local height = self.dropdownLayout.AbsoluteContentSize.Y / scale
-			inner.Size = UDim2.new(1, 0, 0, if height > 0 then math.round(height) + 24 else 0)
+			self:_fitDropdownHeight()
 		end)
 		self:_fitDropdownGrid()
 	end
+end
+
+-- Height from columns and visible fields. Reading AbsoluteContentSize instead left a collapsed group (whose
+-- layout reports nothing while hidden) at the height of an earlier, narrower layout, with empty rows.
+function Card:_fitDropdownHeight()
+	local shown = 0
+	for _, control in self.controls do
+		if control.visible ~= false then
+			shown += 1
+		end
+	end
+	local rows = math.ceil(shown / (self.dropdownColumns or 1))
+	self.content.Size = UDim2.new(1, 0, 0, if rows > 0 then rows * 54 + (rows - 1) * 12 + 24 else 0)
 end
 
 function Card:_fitDropdownGrid()
@@ -387,6 +415,7 @@ function Card:_fitDropdownGrid()
 		self.dropdownLayout.CellSize = UDim2.fromOffset(cell, 54)
 	end
 	self.dropdownLayout.FillDirectionMaxCells = columns
+	self:_fitDropdownHeight()
 end
 
 function Card:_buildSwitch()
@@ -394,6 +423,7 @@ function Card:_buildSwitch()
 	local track, render = Toggle.switch()
 	track.LayoutOrder = 5
 	track.Parent = self.actions
+	self.switch = track
 
 	local id, value = store:define(if options.Id then `{options.Id}.enabled` else nil, options.Default == true)
 	self.enabledId = id
@@ -626,6 +656,7 @@ function Card:_add(kind: string, options: { [string]: any })
 		if index then
 			table.remove(self.controls, index)
 			self.count -= 1
+			if self.compactDropdowns then self:_fitDropdownHeight() end
 			self:_layoutBody(false)
 		end
 	end
@@ -633,6 +664,7 @@ function Card:_add(kind: string, options: { [string]: any })
 	if self.disabled then
 		control:SetDisabled(true)
 	end
+	if self.compactDropdowns then self:_fitDropdownHeight() end
 	self:_layoutBody(false)
 	return control
 end
@@ -645,6 +677,12 @@ for kind in CONTROLS do
 	Card["Add" .. kind] = function(self, options)
 		return self:_add(kind, options)
 	end
+end
+
+-- Several actions on one wrapping line. Loaded on first use.
+function Card:AddButtonRow(options)
+	CONTROLS.ButtonRow = CONTROLS.ButtonRow or require(Components.ButtonRow)
+	return self:_add("ButtonRow", options)
 end
 
 function Card:AddAnimatedImage(options)
@@ -727,6 +765,9 @@ end
 function Card:SetDisabled(disabled: boolean)
 	self.disabled = disabled
 	self.header.Interactable = not disabled
+	if self.switch then
+		self.switch.Interactable = not disabled
+	end
 	Theme.setTextDisabled(self.titleLabel, disabled)
 	Theme.setTextDisabled(self.descriptionLabel, disabled)
 	if self.icon and self.icon:IsA("TextLabel") then
@@ -754,7 +795,7 @@ end
 
 function Card:Flash()
 	local target = if self.grid then self.Instance else self.header
-	local rest = if self.grid then 0 else 1
+	local rest = if self.grid then self.tileAlpha else 1
 	Theme.bind(target, { BackgroundColor3 = "SurfaceActive" })
 	target.BackgroundTransparency = 0
 	task.delay(0.35, function()

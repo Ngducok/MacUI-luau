@@ -4,6 +4,7 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Icons = require(Core.Icons)
+local Interact = require(Core.Interact)
 local Account = require(script.Parent.Account)
 local Display = require(script.Parent.Parent.Components.Display)
 
@@ -14,9 +15,15 @@ local ICON = 16
 local GAP = 12
 local PROFILE_ICON = 32
 local LIGHT = 13
+-- The lights keep their native 13px size; an invisible target this large sits over each one.
+local LIGHT_HIT = 21
 local SEARCH_Y = 40
 local PROFILE_Y = 78
 local NAV_Y = PROFILE_Y + 48 + 8
+local BOTTOM = 6
+-- Space above the pinned rows: a hairline plus breathing room.
+local FOOTER_TOP = 9
+local FADE = 22
 
 local Sidebar = {}
 Sidebar.__index = Sidebar
@@ -45,23 +52,34 @@ function Sidebar.new(window, parent: GuiObject, options)
 		resultIndex = 0,
 	}, Sidebar)
 
-	-- Keep corners rounded when the settled window renders outside the fade CanvasGroup.
+	local radius = Theme.get("RadiusWindow")
+	self.alpha = options.Transparency or 0
+	self.activeAlpha = if options.Glass then Theme.Glass.Selection else 0
 	local panel = self.cleanup:add(Factory.new("Frame", {
 		Name = "Sidebar",
 		Size = UDim2.new(0, options.Width, 1, 0),
-		BackgroundTransparency = options.Transparency or 0,
+		BackgroundTransparency = 1,
 		Parent = parent,
-		Theme = { BackgroundColor3 = "Sidebar" },
-	}, { Factory.corner(Theme.get("RadiusWindow")) }))
+	}))
 	self.Instance = panel
-	Factory.new("Frame", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.fromScale(1, 0),
-		Size = UDim2.new(0, Theme.get("RadiusWindow"), 1, 0),
-		BackgroundTransparency = options.Transparency or 0,
+	-- One fill, rounded on the window's corners and cut square on the right by the clip, so the corners
+	-- stay rounded outside the fade CanvasGroup without a second translucent layer overlapping the glass.
+	local backdrop = Factory.new("Frame", {
+		Name = "Backdrop",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		Interactable = false,
+		ZIndex = 0,
 		Parent = panel,
-		Theme = { BackgroundColor3 = "Sidebar" },
 	})
+	self.fill = Factory.new("Frame", {
+		Name = "Fill",
+		Size = UDim2.new(1, radius, 1, 0),
+		BackgroundTransparency = self.alpha,
+		Parent = backdrop,
+		Theme = { BackgroundColor3 = "Sidebar" },
+	}, { Factory.corner(radius) })
 
 	Factory.new("Frame", {
 		Name = "Divider",
@@ -116,20 +134,83 @@ function Sidebar.new(window, parent: GuiObject, options)
 		Name = "Selection",
 		Size = UDim2.new(1, -INSET * 2, 0, ROW),
 		Position = UDim2.fromOffset(INSET, 0),
+		BackgroundTransparency = self.activeAlpha,
 		Visible = false,
 		Parent = self.pillLayer,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
 	}, { Factory.corner(Theme.get("RadiusControl") - 1) })
+	if options.Glass then
+		-- Inside the pill: the selection layer clips at the list's top edge, where the first row sits flush,
+		-- and would cut an outer rim's brightest line.
+		local rim = Factory.rim()
+		rim.BorderStrokePosition = Enum.BorderStrokePosition.Inner
+		rim.Parent = self.pill
+	end
+	-- Pages marked Footer stay pinned here, reachable however long the list above grows.
+	self.footer = Factory.new("Frame", {
+		Name = "Footer",
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -BOTTOM),
+		Size = UDim2.new(1, 0, 0, 0),
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = panel,
+	})
+	Factory.new("Frame", {
+		Name = "Rule",
+		Position = UDim2.fromOffset(INSET + ROW_PADDING, 0),
+		Size = UDim2.new(1, -(INSET + ROW_PADDING) * 2, 0, 1),
+		BackgroundTransparency = 0.5,
+		Parent = self.footer,
+		Theme = { BackgroundColor3 = "Border" },
+	})
+	self.footerList = Factory.new("Frame", {
+		Name = "Pinned",
+		Position = UDim2.fromOffset(0, FOOTER_TOP),
+		Size = UDim2.new(1, 0, 1, -FOOTER_TOP),
+		BackgroundTransparency = 1,
+		Parent = self.footer,
+	}, { Factory.list(1), Factory.padding(0, INSET) })
+
+	-- The list has no scrollbar; an edge that fades out says there is more in that direction.
+	self.fadeAlpha = self.alpha
+	local function fade(name: string, top: boolean)
+		return Factory.new("Frame", {
+			Name = name,
+			AnchorPoint = Vector2.new(0, if top then 0 else 1),
+			Size = UDim2.new(1, -1, 0, FADE),
+			BackgroundTransparency = 1,
+			Interactable = false,
+			ZIndex = 3,
+			Parent = panel,
+			Theme = { BackgroundColor3 = "Sidebar" },
+		}, {
+			Factory.new("UIGradient", {
+				Rotation = 90,
+				Transparency = if top then NumberSequence.new(0, 1) else NumberSequence.new(1, 0),
+			}),
+		})
+	end
+	self.fadeTop, self.fadeBottom = fade("FadeTop", true), fade("FadeBottom", false)
+	self:_layoutRegions()
+
+	local function updateScrolling()
+		local canvas, view = self.list.AbsoluteCanvasSize.Y, self.list.AbsoluteWindowSize.Y
+		-- A fitted nav list is background between rows, not a touch scrolling surface.
+		self.list.ScrollingEnabled = canvas > view
+		local offset = self.list.CanvasPosition.Y * (self.window.scale or 1)
+		local above, below = offset > 1, canvas - view - offset > 1
+		Animations.tween(self.fadeTop, { BackgroundTransparency = if above then self.fadeAlpha else 1 }, Theme.Motion.Hover)
+		Animations.tween(self.fadeBottom, { BackgroundTransparency = if below then self.fadeAlpha else 1 }, Theme.Motion.Hover)
+	end
+	self.updateScrolling = updateScrolling
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("CanvasPosition"), function()
 		self:_placePill(false)
+		updateScrolling()
 	end)
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("AbsoluteSize"), function()
 		self:_placePill(false)
 	end)
-	local function updateScrolling()
-		-- A fitted nav list is background between rows, not a touch scrolling surface.
-		self.list.ScrollingEnabled = self.list.AbsoluteCanvasSize.Y > self.list.AbsoluteWindowSize.Y
-	end
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("AbsoluteCanvasSize"), updateScrolling)
 	self.cleanup:connect(self.list:GetPropertyChangedSignal("AbsoluteWindowSize"), updateScrolling)
 	updateScrolling()
@@ -193,6 +274,15 @@ function Sidebar:_buildLights(panel: Frame)
 		}, {
 			Factory.new("UICorner", { CornerRadius = UDim.new(1, 0) }),
 		})
+		-- Reaches past the light on every side, so a near miss (or a fingertip) still lands.
+		local hit = Factory.button({
+			Name = "Hit",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(LIGHT_HIT, LIGHT_HIT),
+			ZIndex = 2,
+			Parent = light,
+		})
 		local symbol = Factory.new("Frame", {
 			Name = "Symbol",
 			Position = UDim2.fromOffset(3, 3),
@@ -214,11 +304,15 @@ function Sidebar:_buildLights(panel: Frame)
 		if i == 3 then
 			light.Visible = self.window.options.Maximizable == true
 		end
-		self.cleanup:connect(light:GetPropertyChangedSignal("GuiState"), function()
-			local color = if light.GuiState == Enum.GuiState.Press then spec[2]:Lerp(Color3.new(), 0.15) else spec[2]
-			Animations.tween(light, { BackgroundColor3 = color }, Theme.Motion.Hover / 2)
-		end)
+		local function paintPress()
+			local pressed = light.GuiState == Enum.GuiState.Press or hit.GuiState == Enum.GuiState.Press
+			local color = if pressed then spec[2]:Lerp(Color3.new(), 0.18) else spec[2]
+			Animations.tween(light, { BackgroundColor3 = color }, Theme.Motion.Press)
+		end
+		self.cleanup:connect(light:GetPropertyChangedSignal("GuiState"), paintPress)
+		self.cleanup:connect(hit:GetPropertyChangedSignal("GuiState"), paintPress)
 		self.cleanup:connect(light.Activated, spec[5])
+		self.cleanup:connect(hit.Activated, spec[5])
 	end
 
 	self.cleanup:connect(holder:GetAttributeChangedSignal("Hovered"), function()
@@ -246,7 +340,7 @@ function Sidebar:_buildSearch(panel: Frame)
 		Size = UDim2.new(1, -20, 0, 32),
 		Parent = panel,
 		Theme = { BackgroundColor3 = "SurfaceActive" },
-	}, { Factory.corner(10) })
+	}, { Factory.corner("MD") })
 	box.BackgroundTransparency = 0.35
 	local stroke = Factory.stroke("Border", 1)
 	stroke.Parent = box
@@ -273,7 +367,8 @@ function Sidebar:_buildSearch(panel: Frame)
 	self.query = query
 
 	self.cleanup:connect(query.Focused, function()
-		Animations.tween(stroke, { Transparency = 0.2 }, Theme.Motion.Hover)
+		Theme.bind(stroke, { Color = "Accent" })
+		Animations.tween(stroke, { Transparency = 0.35 }, Theme.Motion.Hover)
 	end)
 	self.cleanup:connect(query.FocusLost, function(enter)
 		Animations.tween(stroke, { Transparency = 1 }, Theme.Motion.Hover)
@@ -301,7 +396,7 @@ function Sidebar:_buildProfile(panel: Frame, options)
 		Parent = panel,
 		Theme = { BackgroundColor3 = "SurfaceHover" },
 	}, {
-		Factory.corner(8),
+		Factory.corner("MD"),
 		-- Larger identity icon shares the navigation icon center and text column.
 		Factory.padding(0, ROW_PADDING, 0, ROW_PADDING - (PROFILE_ICON - ICON) / 2),
 		Factory.list(GAP - (PROFILE_ICON - ICON) / 2, true),
@@ -360,10 +455,17 @@ function Sidebar:addPage(page)
 	local options = page.options
 	local group = options.Group or 1
 	local count = #self.rows + 1
+	local pinned = options.Footer == true
 
 	local spacer
-	local previous = self.rows[#self.rows]
-	if previous and previous.group ~= group then
+	local previous
+	for i = #self.rows, 1, -1 do
+		if not self.rows[i].pinned then
+			previous = self.rows[i]
+			break
+		end
+	end
+	if not pinned and previous and previous.group ~= group then
 		spacer = Factory.new("Frame", {
 			Name = "GroupGap",
 			Size = UDim2.new(1, 0, 0, 10),
@@ -373,7 +475,7 @@ function Sidebar:addPage(page)
 		})
 	end
 
-	local button = navigationRow(self.list, page.id, count * 2)
+	local button = navigationRow(if pinned then self.footerList else self.list, page.id, count * 2)
 
 	local iconSpec = options.Icon or "circle"
 	if type(iconSpec) == "string" then
@@ -398,25 +500,67 @@ function Sidebar:addPage(page)
 		label = label,
 		icon = icon,
 		spacer = spacer,
+		pinned = pinned,
+		state = "Idle",
 	}
 	self:_setBadge(row, options.Badge)
 
-	self.cleanup:connect(button.MouseEnter, function()
-		if self.selected ~= page then
-			Animations.tween(button, { BackgroundTransparency = 0.7 }, Theme.Motion.Hover)
-		end
-	end)
-	self.cleanup:connect(button.MouseLeave, function()
-		if self.selected ~= page then
-			Animations.tween(button, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-		end
-	end)
+	Interact.watch(button, function(state, animate)
+		row.state = state
+		self:_paintRow(row, animate)
+	end, self.cleanup)
 	self.cleanup:connect(button.Activated, function()
 		self.window:SelectPage(page.id)
 	end)
 
 	table.insert(self.rows, row)
+	if pinned then
+		self:_layoutRegions()
+	end
 	return row
+end
+
+function Sidebar:_isActive(row): boolean
+	local page = self.selected
+	if not page then
+		return false
+	end
+	local parentId = page.options.Parent
+	return row.page == page or (parentId ~= nil and row.page.id == parentId)
+end
+
+-- List rows are filled by the sliding pill when selected; pinned rows carry their own selection fill.
+function Sidebar:_paintRow(row, animate: boolean?)
+	local active = self:_isActive(row)
+	local alpha = 1
+	if active then
+		alpha = if row.pinned then self.activeAlpha or 0 else 1
+	elseif row.state == "Press" then
+		alpha = 0.45
+	elseif row.state == "Hover" then
+		alpha = 0.7
+	end
+	Animations.tween(row.button, { BackgroundTransparency = alpha }, if animate then Theme.Motion.Hover else nil)
+end
+
+-- Sizes the scrolling list around whatever is pinned beneath it.
+function Sidebar:_layoutRegions()
+	local pinned = 0
+	for _, row in self.rows do
+		if row.pinned then
+			pinned += 1
+		end
+	end
+	local footer = if pinned > 0 then FOOTER_TOP + pinned * ROW + (pinned - 1) else 0
+	local reserved = BOTTOM + footer + (if pinned > 0 then 6 else 0)
+	self.footer.Visible = pinned > 0
+	self.footer.Size = UDim2.new(1, 0, 0, footer)
+	self.list.Size = UDim2.new(1, 0, 1, -NAV_Y - reserved)
+	if self.pillLayer then
+		self.pillLayer.Size = self.list.Size
+	end
+	self.fadeTop.Position = UDim2.fromOffset(0, NAV_Y)
+	self.fadeBottom.Position = UDim2.new(0, 0, 1, -reserved)
 end
 
 function Sidebar:_setBadge(row, text: string?)
@@ -457,6 +601,9 @@ function Sidebar:removePage(page)
 				row.spacer:Destroy()
 			end
 			table.remove(self.rows, i)
+			if row.pinned then
+				self:_layoutRegions()
+			end
 			break
 		end
 	end
@@ -469,9 +616,35 @@ function Sidebar:relayout()
 	self:_placePill(false)
 end
 
+-- overlay: the narrow layout's drawer, which slides over the page and so frosts almost solid.
+function Sidebar:setOverlay(overlay: boolean)
+	-- Tracked here, not read back: the property is stored as float32 and never equals the number set.
+	if self.overlay == overlay then
+		return
+	end
+	self.overlay = overlay
+	self:_paintGlass()
+end
+
+-- alpha: the sidebar's own glass (Window:SetGlass); the drawer still frosts almost solid over the page.
+function Sidebar:setGlass(alpha: number)
+	self.alpha = alpha
+	self:_paintGlass()
+end
+
+function Sidebar:_paintGlass()
+	local alpha = if self.overlay then math.min(self.alpha, Theme.Glass.Drawer) else self.alpha
+	self.fill.BackgroundTransparency = alpha
+	self.fadeAlpha = alpha
+	self.updateScrolling()
+end
+
+-- A nested page (options.Parent) highlights its parent's row.
 function Sidebar:_selectedRow()
+	local target = self.selected
+	local parentId = target and target.options.Parent
 	for _, row in self.rows do
-		if row.page == self.selected then
+		if row.page == target or (parentId and row.page.id == parentId) then
 			return row
 		end
 	end
@@ -484,7 +657,7 @@ function Sidebar:_placePill(animate: boolean)
 	end
 	local row = self:_selectedRow()
 	local pill = self.pill
-	if not row or not row.button.Visible then
+	if not row or row.pinned or not row.button.Visible then
 		pill.Visible = false
 		return
 	end
@@ -507,11 +680,11 @@ function Sidebar:select(page)
 	self.selected = page
 	self:_renderProfile()
 	for _, row in self.rows do
-		local active = row.page == page
-		Animations.tween(row.button, { BackgroundTransparency = 1 }, Theme.Motion.Hover)
-		Theme.bind(row.label, { TextColor3 = if active then "TextPrimary" else "TextSecondary" })
+		local active = self:_isActive(row)
+		self:_paintRow(row, true)
+		Interact.recolor(row.label, { TextColor3 = if active then "TextPrimary" else "TextSecondary" }, Theme.Motion.Select)
 		if row.icon:IsA("TextLabel") and type(row.page.options.Icon) ~= "table" then
-			Theme.bind(row.icon, { TextColor3 = if active then "TextPrimary" else "TextSecondary" })
+			Interact.recolor(row.icon, { TextColor3 = if active then "TextPrimary" else "TextSecondary" }, Theme.Motion.Select)
 		end
 	end
 	task.defer(function()
@@ -530,7 +703,10 @@ function Sidebar:_filter(text: string)
 
 	local searching = string.gsub(text, "%s", "") ~= ""
 	for _, row in self.rows do
-		row.button.Visible = not searching
+		-- Pinned rows sit outside the list that search results replace.
+		if not row.pinned then
+			row.button.Visible = not searching
+		end
 		if row.spacer then
 			row.spacer.Visible = not searching
 		end
@@ -587,7 +763,7 @@ end
 function Sidebar:_highlight(index: number)
 	self.resultIndex = index
 	for i, row in self.resultRows or {} do
-		row.BackgroundTransparency = if i == index then 0.3 else 1
+		Animations.tween(row, { BackgroundTransparency = if i == index then 0.3 else 1 }, Theme.Motion.Hover)
 	end
 end
 

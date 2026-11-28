@@ -4,6 +4,10 @@ local Factory = require(Core.Factory)
 local Animations = require(Core.Animations)
 local Cleanup = require(Core.Cleanup)
 local Section = require(script.Parent.Section)
+local Display = require(script.Parent.Parent.Components.Display)
+
+-- How far a page rises as it settles into place.
+local RISE = 10
 
 local Page = {}
 Page.__index = Page
@@ -19,6 +23,8 @@ export type Options = {
 	Aliases: (string | { string })?,
 	Build: ((any) -> ())?,
 	Sidebar: boolean?,
+	Footer: boolean?, -- pinned below the scrolling list, at the bottom of the sidebar
+	Parent: string?, -- nested page: the sidebar keeps this parent page highlighted
 }
 
 function Page.new(window, options: Options)
@@ -72,14 +78,14 @@ function Page.new(window, options: Options)
 		Factory.padding(4, 12, 16, 12),
 	})
 
-	self.empty = Factory.text({
-		Text = "Nothing here yet.",
-		TextXAlignment = Enum.TextXAlignment.Center,
-		Size = UDim2.new(1, 0, 0, 120),
-		LayoutOrder = 100000,
-		Parent = self.content,
-		Theme = { TextColor3 = "TextMuted" },
+	self.empty = Display.empty({
+		Icon = "three-stacked-squares-tilted",
+		Title = "Nothing here yet",
+		Hint = "Sections added to this page will show up here.",
+		Height = 160,
 	})
+	self.empty.LayoutOrder = 100000
+	self.empty.Parent = self.content
 
 	self.cleanup:add(window.ctx.registry:add({
 		id = `page:{self.id}`,
@@ -142,7 +148,8 @@ function Page:_show(visible: boolean)
 		self:EnsureBuilt()
 	end
 	self.scroller.Visible = visible
-	Animations.tween(self.scroller, { Position = UDim2.fromOffset(0, if visible and not Animations.reducedMotion then 12 else 0) })
+	-- The page rises into place while the window fades it in (see Window:_revealPage).
+	Animations.tween(self.scroller, { Position = UDim2.fromOffset(0, if visible and not Animations.reducedMotion then RISE else 0) })
 	if visible then
 		Animations.tween(self.scroller, { Position = UDim2.new() }, Theme.Motion.Page)
 	end

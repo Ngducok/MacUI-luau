@@ -44,6 +44,8 @@ Icons.Aliases = {
 	check = "check-small",
 	clear = "circle-x",
 	workspace = "three-stacked-squares-tilted",
+	-- Builder Icons has no bare "play"; without this the glyph renders empty.
+	play = "play-large",
 }
 
 function Icons.name(icon: string): string
