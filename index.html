@@ -466,7 +466,7 @@
           <h1>MacUI</h1>
           <p class="lead">
             A compact Roblox UI library with macOS window controls,
-            Raycast-style navigation, acrylic surfaces and native GUI
+            Raycast-style navigation, frosted-glass surfaces and native GUI
             components.
           </p>
           <p>
@@ -586,7 +586,7 @@ Page:AddSection({ Title = "Status" }):AddCard({ Title = "Welcome" })</code></pre
                 </tr>
                 <tr>
                   <td><code>examples/executor.luau</code></td>
-                  <td>Small runnable example.</td>
+                  <td>The full demo with the library bundled in, so it needs no second download.</td>
                 </tr>
                 <tr>
                   <td><code>src/shared/UILibrary</code></td>
@@ -949,10 +949,9 @@ Group:AddDropdown({ Id = "sample-quality", Title = "Quality", Options = { "Low",
           <h2>Controls</h2>
           <h3 id="element-inventory">Public element inventory</h3>
           <p>
-            These are the actual constructors and variants in MacUI. Module/type names use
-            PascalCase; creation methods keep the established CreateWindow, Add* and Notify conventions.
-            Internal Factory, Store, Registry and overlay helpers retain their internal method names.
-            No feature-specific element exports exist. Labels belong to callers and may repeat across pages.
+            Every element MacUI creates, and the method that adds it. Windows come from
+            MacUI:CreateWindow and notifications from Window:Notify; everything else comes from an
+            Add* method on its parent. Titles and labels are display text only, so they may repeat across pages.
           </p>
           <p>
             In this table, common control options are Id, Title, Description, LayoutOrder,
@@ -1004,24 +1003,23 @@ Group:AddDropdown({ Id = "sample-quality", Title = "Quality", Options = { "Low",
           </div>
           <h3>Identity, ownership and compatibility</h3>
           <p>
-            Page IDs are unique within a window. Card IDs are unique within their Section;
-            nested elements are unique within their Card. Stateful control IDs are flag keys
-            and must also be unique across the entire window, including pages and nested groups.
-            Reserve AutoCensorUser, toggle &lt;Id&gt;.enabled and color &lt;Id&gt;.transparency keys.
-            Generated _auto IDs are transient and excluded from configuration exports.
-            Priority item IDs are local to each selector; labels are unrestricted and may repeat.
-            Two windows may reuse IDs because each owns its Store and Registry.
+            Page IDs must be unique within a window, card IDs within their section and element IDs
+            within their card. A stateful control's ID is also its flag key, so it must be unique across
+            the whole window, including other pages and nested groups. Avoid the reserved keys
+            AutoCensorUser, &lt;Id&gt;.enabled (card toggles) and &lt;Id&gt;.transparency (colour pickers).
+            A control without an ID gets a temporary _auto ID that is never exported. Priority item IDs
+            only need to be unique inside their selector. Two windows may reuse the same IDs because
+            each has its own Store and Registry.
           </p>
           <p>
-            Section creates a headerless Card host for a direct PrioritySelector or UpdateLog; Destroy removes that host.
-            Card owns nested selectors/groups; Section owns Cards; Window owns pages and overlays.
-            Hiding or reopening a host keeps values and order. A PrioritySelector clears its
-            popover selection when its host hides or collapses; destruction disconnects observers.
-            Existing method names, flag keys and constructors remain supported. AddAnimatedImage remains
-            the AddImage adapter; Multi=true and AddInput keep their established names.
-            No old feature-specific selector API existed, so no fictitious aliases were added.
-            Duplicate flag registration now raises an error instead of warning and replacing another control:
-            callers that reused state IDs must assign distinct IDs. Registry update behavior stays internal.
+            A window owns its pages and overlays, a page its sections, a section its cards, and a card
+            the controls and groups inside it; destroying a parent destroys everything below it. A
+            PrioritySelector or UpdateLog added straight to a section lives in a card without a header,
+            which is removed with it. Hiding and showing a host keeps values and order, and a
+            PrioritySelector closes its open picker when its host hides or collapses.
+            Registering a flag ID that is already in use raises an error instead of replacing the
+            earlier control. AddAnimatedImage is another name for AddImage, and a multi-select dropdown
+            is AddDropdown({ Multi = true }).
           </p>
           <h3 id="priority-selector">PrioritySelector: Rank Chips</h3>
           <pre><code class="language-luau">local RoomsCard = Section:AddCard({
